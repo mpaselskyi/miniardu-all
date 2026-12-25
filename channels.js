@@ -103,8 +103,7 @@ window.channelView = (() => {
     if (code === 1) return 'RC відповідного каналу';
     if (code >= 51 && code <= 66) return 'RC ' + (code - 50);
     if (code >= 140 && code <= 155) return 'RC ' + (code - 139) + ' · масштабований';
-    if (code >= 33 && code <= 40) return 'Мотор ' + (code - 32);
-    if (code >= 82 && code <= 85) return 'Мотор ' + (code - 73);
+    if (motorNumber(code)) return 'Мотор ' + motorNumber(code);
     return paramLabel('SERVO1_FUNCTION',code) || 'Невідома функція';
   }
 
@@ -179,7 +178,7 @@ window.channelView = (() => {
       const usable = free(fn);
       box.hidden = !usable;
       if (!usable) {
-        const motor = label(fn).startsWith('Мотор');
+        const motor = motorNumber(fn);
         note.textContent = motor ? 'Мотор · тест у вкладці «Мотори»' : 'Виходом керує борт';
         return;
       }
@@ -240,11 +239,11 @@ window.channelView = (() => {
       input.oninput = update;
       if (index === 0) input.onchange = () => {
         const code = +input.value;
-        if (code < 33 || code > 36 || code === param.value) return;
+        if (!motorNumber(code) || code === param.value) return;
         if (!servoFunctions().some(p => p.value === code)) return;
         input.value = param.value;
         update();
-        void swapOutput(code - 32, name, 'servo-state');
+        void swapOutput(motorNumber(code), name, 'servo-state');
       };
     }
 
@@ -286,7 +285,7 @@ window.channelView = (() => {
       const edits = changes();
       const board = link;
       const assignment = edits.find(f => f.key === 'FUNCTION');
-      if (assignment && assignment.value() >= 33 && assignment.value() <= 36 &&
+      if (assignment && motorNumber(assignment.value()) &&
           (!paramsComplete || uncertainMap === configured || servoFunctions().some(p => p.value === assignment.value())))
         throw new Error('Зчитай параметри та вибери мотор повторно.');
       const limits = fields.filter(f => ['MIN','TRIM','MAX'].includes(f.key));
@@ -343,14 +342,17 @@ window.channelView = (() => {
     }
 
     $('servo-read').disabled = !link?.online || Boolean(operation || opening || loadingParams);
-    $('first-four').disabled = !link?.online || Boolean(operation || opening || link.board.payload[6] & 128) ||
-      ![1,2,3,4].every(n => rows.has(n));
+    const count = matrixMotors();
+    $('first-motors').hidden = !count;
+    set('first-motors','SERVO1–'+count+' → Мотор 1–'+count);
+    $('first-motors').disabled = !link?.online || Boolean(operation || opening || link.board.payload[6] & 128) ||
+      !Array.from({length:count},(_,i) => i+1).every(n => rows.has(n));
     for (const [number,item] of rows) {
       const entry = outputs.get(number);
       item.row.cells[2].textContent = link?.online && entry && performance.now()-entry.time < 3000 &&
         entry.value && entry.value !== 65535 ? entry.value : '—';
       const fn = configured.get('SERVO'+number+'_FUNCTION')?.value;
-      item.row.dataset.kind = !fn ? 'off' : fn >= 33 && fn <= 40 ? 'motor' : 'servo';
+      item.row.dataset.kind = !fn ? 'off' : motorNumber(fn) ? 'motor' : 'servo';
       const min = configured.get('SERVO'+number+'_MIN')?.value;
       const max = configured.get('SERVO'+number+'_MAX')?.value;
       const pwm = Number(item.row.cells[2].textContent);
@@ -362,21 +364,26 @@ window.channelView = (() => {
 
   $('reset-extremes').onclick = () => { limits.clear(); render(); };
   $('servo-read').onclick = readParams;
-  $('first-four').onclick = () => run('motor-map', async () => {
-    const board = link;
-    const updates = [1,2,3,4].map(n => ({
-      param: configured.get('SERVO' + n + '_FUNCTION'), value:32+n
+  // Motors 1–N in a row suit frames where every test step is a numbered motor.
+  function matrixMotors() {
+    const steps = motorSteps();
+    return steps.every(s => s.motor) ? steps.length : 0;
+  }
+  $('first-motors').onclick = () => run('motor-map', async () => {
+    const board = link, total = matrixMotors();
+    const updates = Array.from({length:total},(_,i) => ({
+      param: configured.get('SERVO' + (i+1) + '_FUNCTION'), value:motorCode(i+1)
     })).filter(item => item.param.value !== item.value);
-    if (!updates.length) return set('servo-state','Motor 1–4 уже призначено.');
+    if (!updates.length) return set('servo-state','Мотори 1–'+total+' уже призначено.');
     if (!paramsComplete || uncertainMap === configured || performance.now() < motorUntil)
       throw new Error('Дочекайся завершення тесту та зчитування параметрів.');
-    if (servoFunctions().some(p => p.value >= 33 && p.value <= 36 && !/^SERVO[1-4]_/.test(p.name)))
+    if (servoFunctions().some(p => motorNumber(p.value) && motorNumber(p.value) <= total && parseInt(p.name.slice(5)) > total))
       throw new Error('Мотор уже призначено іншому виходу. Поміняй виходи у вкладці «Мотори».');
     const lines = updates.map(({param,value}) => param.name + ' · ' + label(param.value) + ' → ' + label(value));
     if (!confirm('Записати призначення виходів?\n' + lines.join('\n'))) return;
     let count = 0;
     try {
-      const release = updates.filter(({param}) => param.value >= 33 && param.value <= 36)
+      const release = updates.filter(({param}) => motorNumber(param.value))
         .map(({param}) => ({param,value:0}));
       for (const {param,value} of [...release,...updates]) {
         if (!board?.online || board !== link || board.board.payload[6] & 128) throw new Error('Перевір зв’язок та ARM.');
@@ -384,7 +391,7 @@ window.channelView = (() => {
         if (param.value !== value) throw new Error(param.name + ' · борт повернув ' + param.value);
         if (value) count++;
       }
-      set('servo-state','SERVO1–4 · Motor 1–4 підтверджено.');
+      set('servo-state','SERVO1–'+total+' · Мотори 1–'+total+' підтверджено.');
     } catch (error) {
       uncertainMap = configured;
       throw new Error(error.message + ' Підтверджено ' + count + ' із ' + updates.length + '. Зчитай повторно.');

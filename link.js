@@ -1,22 +1,18 @@
-class BoardLink {
+// One port. Several boards with different SYSID may share it.
+class LinkHub {
   parser = new PacketReader();
-  pending = new Set();
+  boards = new Map();
+  active = null;
   sequence = 0;
-  ftpSequence = 0;
   closed = false;
-  board = null;
-  heartbeat = 0;
 
-  constructor(port, onMessage, onLost) {
+  constructor(port, onLost) {
     this.port = port;
     this.reader = port.readable.getReader();
     this.writer = port.writable.getWriter();
-    this.onMessage = onMessage;
     this.onLost = onLost;
     this.reading = this.read();
   }
-
-  get online() { return !this.closed && this.board && performance.now() - this.heartbeat < 3600; }
 
   async read() {
     try {
@@ -25,14 +21,9 @@ class BoardLink {
         if (done) break;
         for (const message of this.parser.push(value)) {
           window.mavInspector?.receive(message);
-          if (message.id === 0 && message.comp === 1 && message.sys && message.payload[5] === 3 &&
-              (!this.board || this.board.sys === message.sys)) {
-            this.board = message;
-            this.heartbeat = performance.now();
-          }
-          if (message.sys !== this.board?.sys || message.comp !== this.board.comp) continue;
-          for (const receive of this.pending) receive(message);
-          this.onMessage(message);
+          if (message.id === 0 && message.comp === 1 && message.sys && message.payload[5] === 3)
+            this.boards.set(message.sys,{message,time:performance.now()});
+          this.active?.accept(message);
         }
       }
     } catch (error) {
@@ -43,9 +34,9 @@ class BoardLink {
     }
   }
 
-  async send(id, payload) {
-    if (!this.online) throw new Error('Немає свіжого HEARTBEAT від борта.');
-    await this.writer.write(frame(id, payload, this.sequence++ & 255, this.board.v2));
+  async write(board, id, payload) {
+    if (this.port.udp) this.port.sys = board.sys;
+    await this.writer.write(frame(id, payload, this.sequence++ & 255, board.v2));
   }
 
   async close() {
@@ -54,6 +45,56 @@ class BoardLink {
     await this.reading;
     this.writer.releaseLock();
     await this.port.close().catch(() => {});
+  }
+}
+
+// The board the page works with. Choosing another one makes a new BoardLink on the same hub.
+class BoardLink {
+  pending = new Set();
+  ftpSequence = 0;
+  closed = false;
+  board = null;
+  heartbeat = 0;
+
+  constructor(hub, onMessage, sys = 0) {
+    this.hub = hub;
+    this.onMessage = onMessage;
+    this.sys = sys;
+    const known = hub.boards.get(sys);
+    if (known) {
+      this.board = known.message;
+      this.heartbeat = known.time;
+    }
+    hub.active = this;
+  }
+
+  get port() { return this.hub.port; }
+  get online() { return !this.closed && this.board && performance.now() - this.heartbeat < 3600; }
+
+  accept(message) {
+    if (this.closed) return;
+    const known = this.hub.boards.get(message.sys);
+    if (message.id === 0 && known?.message === message && (!this.sys || this.sys === message.sys)) {
+      this.sys = message.sys;
+      this.board = message;
+      this.heartbeat = known.time;
+    }
+    if (message.sys !== this.board?.sys || message.comp !== this.board.comp) return;
+    for (const receive of this.pending) receive(message);
+    this.onMessage(message);
+  }
+
+  async send(id, payload) {
+    if (!this.online) throw new Error('Немає свіжого HEARTBEAT від борта.');
+    await this.hub.write(this.board, id, payload);
+  }
+
+  // Leave the port open for the next board.
+  release() { this.closed = true; }
+
+  async close() {
+    this.release();
+    await this.hub.close();
   }
 
   request(id, payload, match, timeout = 1400) {
@@ -204,7 +245,9 @@ async function openUdp(portNumber) {
   }
   headers['X-Session'] = await (await exchange('open', portNumber)).text();
   let closed = false;
-  return {
+  const port = {
+    udp: true,
+    sys: 0,
     readable: new ReadableStream({
       async pull(controller) {
         const response = await exchange('read');
@@ -213,7 +256,11 @@ async function openUdp(portNumber) {
       },
       cancel() { closed = true; },
     }),
-    writable: new WritableStream({write: bytes => exchange('send', bytes)}),
+    writable: new WritableStream({write: bytes => {
+      headers['X-Sys'] = String(port.sys);
+      return exchange('send', bytes);
+    }}),
     close: () => exchange('close'),
   };
+  return port;
 }

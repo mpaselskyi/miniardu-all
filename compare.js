@@ -88,7 +88,7 @@
     const owners=new Map();
     for(const pin of servoFunctions()) {
       const code=final.get(pin.name)??pin.value;
-      if (!(code>=33&&code<=40 || code>=82&&code<=85)) continue;
+      if (!motorNumber(code)) continue;
       if (owners.has(code) && (final.has(pin.name)||final.has(owners.get(code))))
         throw new Error('Повторне призначення мотора · '+owners.get(code)+' і '+pin.name);
       owners.set(code,pin.name);

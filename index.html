@@ -3,39 +3,41 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mini Ardu</title>
+  <title>Mini Ardu · усі коптери</title>
   <script>
     try {
       if (localStorage.getItem('miniardu.compact') === 'true') document.documentElement.classList.add('compact');
       if (localStorage.getItem('miniardu.theme') === 'dark') document.documentElement.dataset.theme = 'dark';
     } catch { /* Use light mode when storage is blocked. */ }
   </script>
-  <link rel="stylesheet" href="style.css?v=servo1">
-  <script defer src="mav-fields.js?v=mi1"></script>
-  <script defer src="protocol.js?v=guide1"></script>
-  <script defer src="link.js?v=mi1"></script>
-  <script defer src="flash.js?v=rc4"></script>
-  <script defer src="descriptions.js?v=rc4"></script>
-  <script defer src="metadata.js?v=rc4"></script>
-  <script defer src="protection.js?v=guard1"></script>
-  <script defer src="param-ui.js?v=guard1"></script>
-  <script defer src="app.js?v=guard1"></script>
-  <script defer src="channels.js?v=servo1"></script>
-  <script defer src="frames.js?v=rc4"></script>
-  <script defer src="hud.js?v=rc5"></script>
-  <script defer src="quick.js?v=rc4"></script>
-  <script defer src="diagnostics.js?v=guide1"></script>
-  <script defer src="inspector.js?v=mi1"></script>
-  <link rel="stylesheet" href="guide.css?v=guide1">
-  <script defer src="guide.js?v=guide1"></script>
-  <script defer src="compare.js?v=guard1"></script>
+  <link rel="stylesheet" href="style.css?v=all1">
+  <script defer src="mav-fields.js?v=all1"></script>
+  <script defer src="protocol.js?v=all1"></script>
+  <script defer src="link.js?v=all1"></script>
+  <script defer src="flash.js?v=all1"></script>
+  <script defer src="descriptions.js?v=all1"></script>
+  <script defer src="metadata.js?v=all1"></script>
+  <script defer src="protection.js?v=all1"></script>
+  <script defer src="param-ui.js?v=all1"></script>
+  <script defer src="motors.js?v=all1"></script>
+  <script defer src="app.js?v=all1"></script>
+  <script defer src="channels.js?v=all1"></script>
+  <script defer src="frames.js?v=all1"></script>
+  <script defer src="hud.js?v=all1"></script>
+  <script defer src="quick.js?v=all1"></script>
+  <script defer src="diagnostics.js?v=all1"></script>
+  <script defer src="inspector.js?v=all1"></script>
+  <link rel="stylesheet" href="guide.css?v=all1">
+  <script defer src="guide.js?v=all1"></script>
+  <script defer src="compare.js?v=all1"></script>
 </head>
 <body>
   <main>
     <header>
-      <div class="brand"><span aria-hidden="true">✣</span><h1>Mini Ardu</h1><p>Стендова перевірка</p></div>
+      <div class="brand"><span aria-hidden="true">✣</span><h1>Mini Ardu</h1><p>Усі коптери</p></div>
       <div class="controls">
         <span class="badge" id="link">Відключено</span>
+        <select id="board-picker" aria-label="Борт" hidden></select>
         <select id="transport" aria-label="Тип підключення"><option>USB</option><option>UDP</option></select>
         <label id="udp-options" hidden>Порт <input type="number" id="udp-port" min="1024" max="65535" value="14550" style="width:100px"></label>
         <label class="baud">біт/с <select id="baud"><option>57600</option><option selected>115200</option><option>230400</option><option>460800</option><option>921600</option></select></label>
@@ -141,7 +143,7 @@
       <div class="panel">
         <div class="controls">
           <button id="servo-read">Зчитати з борта</button>
-          <button id="first-four">SERVO1–4 → Motor 1–4</button>
+          <button id="first-motors" hidden></button>
           <span id="servo-state" role="status">Підключи борт для зчитування виходів.</span>
         </div>
         <p class="muted">Тест рухає серву одразу: кнопками Мін, Центр, Макс або повзунком. Межі та реверс запам’ятовує кнопка «Записати», 500–2500 мкс. На тест вимкненого виходу реверс не впливає.</p>

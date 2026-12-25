@@ -56,14 +56,6 @@ for (const [key, title] of cards) {
   $(headline ? 'summary' : 'checks').append(card);
 }
 for (const [index, [name]] of groups.entries()) $('group').add(new Option(name, index));
-function motorCount() {
-  const cls = configured.get('FRAME_CLASS')?.value;
-  return ({1:4,2:6,3:8,4:8,5:6,7:3,10:2,12:12,14:10,17:8})[cls];
-}
-
-// ArduPilot AP_MotorsMatrix test order indexed by motor number.
-const quadOrder = {0:'2413',1:'1342',2:'1342',3:'1342',4:'1342',5:'1342',6:'2413',
-  12:'2134',13:'1432',14:'1234',16:'2413',17:'1342',18:'2134',19:'1234'};
 function servoFunctions() {
   return [...configured.values()].filter(p => /^SERVO[0-9]+_FUNCTION$/.test(p.name))
     .sort((a,b) => a.name.localeCompare(b.name,'en',{numeric:true}));
@@ -71,20 +63,20 @@ function servoFunctions() {
 let uncertainMap = null;
 function swapOutput(number, name, status = 'map-status') {
   const board = link, params = configured;
+  const code = motorCode(number);
   return run('motor-map', async () => {
     if (!paramsComplete || uncertainMap === params) throw new Error('Зчитай параметри повторно.');
     if (performance.now() < motorUntil) throw new Error('Дочекайся завершення тесту.');
     const pins = servoFunctions();
     const target = pins.find(p => p.name === name);
-    const code = 32 + number;
     const previous = pins.find(p => p.value === code);
     if (!target || previous === target) return;
     const old = target.value;
-    if (old && (old < 33 || old > 36)) throw new Error('Спочатку звільни вихід з іншою функцією.');
+    if (old && !motorNumber(old)) throw new Error('Спочатку звільни вихід з іншою функцією.');
     if (pins.filter(p => p.value === code).length > 1 ||
         (old && pins.filter(p => p.value === old).length > 1))
       throw new Error('Спочатку вимкни дублікати на вкладці «Серви».');
-    const describe = v => v ? 'Мотор ' + (v-32) : 'Вимкнено';
+    const describe = v => v ? 'Мотор ' + motorNumber(v) : 'Вимкнено';
     const changes = [[target,code]];
     if (previous) changes.push([previous,old]);
     if (!confirm('Записати на борт?\n' + changes.map(([p,v]) =>
@@ -111,53 +103,51 @@ function swapOutput(number, name, status = 'map-status') {
 }
 function motorOptions(blocked) {
   const pad = $('motor-pad');
-  const count = motorCount();
-  const order = count === 4 && quadOrder[configured.get('FRAME_TYPE')?.value];
+  const steps = motorSteps();
   const pins = paramsComplete ? servoFunctions() : [];
-  const motors = pins.filter(p => p.value >= 33 && p.value <= 36);
+  const motors = pins.filter(p => motorNumber(p.value));
   const duplicate = new Set(motors.map(p => p.value)).size !== motors.length;
-  const signature = JSON.stringify([count,order,pins.map(p => [p.name,p.value])]);
+  const signature = JSON.stringify([steps,pins.map(p => [p.name,p.value]),motorHint()]);
   if (pad.dataset.key !== signature) {
     pad.dataset.key = signature;
     pad.replaceChildren();
-    for (let n=1; n<=(count || 4); n++) {
+    for (const {seq,motor,name} of steps) {
       const cell = document.createElement('div');
       const button = document.createElement('button');
-      const index = order ? +order[n-1] : n;
-      const letter = String.fromCharCode(64+index);
-      button.textContent = order || !count ? 'Мотор ' + n + (order ? ' · '+letter : '') : 'Тест ' + letter;
-      button.onclick = () => runMotor(index,false);
+      button.textContent = name + ' · ' + String.fromCharCode(64+seq);
+      button.onclick = () => runMotor(seq,false);
       cell.append(button);
-      if (order) {
+      if (motor) {
+        const code = motorCode(motor);
         const picker = document.createElement('select');
-        picker.setAttribute('aria-label','Вихід мотора '+n);
+        picker.setAttribute('aria-label','Вихід мотора '+motor);
         picker.add(new Option('Вибери вихід',''));
         picker.options[0].disabled = true;
         for (const pin of pins) {
           if (pin.value && !motors.includes(pin)) continue;
-          if (!motors.some(p => p.value === 32+n) && pin.value) continue;
+          if (!motors.some(p => p.value === code) && pin.value) continue;
           picker.add(new Option(pin.name.split('_')[0],pin.name));
-          if (pin.value === 32+n) picker.value = pin.name;
+          if (pin.value === code) picker.value = pin.name;
         }
         picker.onchange = () => {
-          const name = picker.value;
-          picker.value = motors.find(p => p.value === 32+n)?.name || '';
-          void swapOutput(n,name);
+          const target = picker.value;
+          picker.value = motors.find(p => p.value === code)?.name || '';
+          void swapOutput(motor,target);
         };
         cell.append(picker);
       }
       pad.append(cell);
     }
-    const all = document.createElement('button');
-    all.textContent = 'Усі по черзі';
-    all.onclick = () => runMotor(1,true);
-    pad.append(all);
-    set('test-path',duplicate ? 'Повторні призначення моторів. Перевір вкладку «Серви».' :
-      order ? 'Вибери зайнятий вихід, щоб поміняти два мотори місцями.' :
-      count ? 'Літери відповідають порядку тестування на схемі.' : 'Очікую параметри рами.');
+    if (steps.length) {
+      const all = document.createElement('button');
+      all.textContent = 'Усі по черзі';
+      all.onclick = () => runMotor(1,true);
+      pad.append(all);
+    }
+    set('test-path',duplicate ? 'Повторні призначення моторів. Перевір вкладку «Серви».' : motorHint());
   }
   const unsafe = uncertainMap === configured || duplicate;
-  for (const b of pad.querySelectorAll('button')) b.disabled = blocked || unsafe || !count;
+  for (const b of pad.querySelectorAll('button')) b.disabled = blocked || unsafe;
   for (const p of pad.querySelectorAll('select')) p.disabled = unsafe || !paramsComplete ||
     !link?.online || Boolean(operation || opening || link.board.payload[6] & 128) || performance.now() < motorUntil;
 }
@@ -288,6 +278,7 @@ function render() {
   document.querySelector('.baud').hidden = udp;
   $('connect').textContent = link ? 'Відключити' : 'Підключити ' + $('transport').value;
   $('connect').disabled = disabled || (!udp && !supported);
+  renderBoards();
   $('refresh-data').disabled = !online || disabled || Boolean(loadingParams);
   set('refresh-data',loadingParams ? 'Зчитую дані…' : '↻ Оновити дані');
   $('read-params').disabled = !online || disabled || Boolean(loadingParams);
@@ -576,8 +567,7 @@ async function pollUart() {
   }
 }
 
-async function disconnect() {
-  const current = link;
+function clearBoard() {
   link = null;
   $('props').checked = false;
   set('map-status','');
@@ -598,17 +588,68 @@ async function disconnect() {
   configured = new Map();
   uartError = '';
   uartNext = 0;
+  lastPrearmPass = 0;
   log = [];
   $('messages').replaceChildren();
   drawParams();
+}
+
+async function disconnect() {
+  const current = link;
+  clearBoard();
   if (current) await current.close();
   render();
 }
 
+async function startBoard(current) {
+  void readParams();
+  void requestChannels(current).catch(error => { if (link === current) set("rc-info",error.message); });
+  for (const [id, interval] of [[1,500000],[24,500000],[27,300000],[30,100000],[36,200000],[100,300000],[132,300000],[147,700000],
+    [11030,300000],[11031,300000],[11032,300000]]) {
+    if (!current.board.v2 && id > 255) continue;
+    await current.send(76, command(current.board, 511, [id, interval]));
+  }
+}
+
+// Boards heard on this port. The picker appears once there is a choice.
+function renderBoards() {
+  const picker = $('board-picker');
+  const now = performance.now();
+  const list = link?.board ? [...link.hub.boards].filter(([sys,item]) => sys === link.board.sys || now-item.time < 10000)
+    .map(([sys]) => sys).sort((a,b) => a-b) : [];
+  picker.hidden = list.length < 2;
+  if (picker.dataset.key !== list.join()) {
+    picker.dataset.key = list.join();
+    picker.replaceChildren(...list.map(sys => new Option('Борт SYS '+sys,sys)));
+  }
+  if (picker.hidden) return;
+  if (document.activeElement !== picker) picker.value = link.board.sys;
+  picker.disabled = Boolean(operation || opening) || now < motorUntil;
+}
+$('board-picker').onchange = async () => {
+  const picker = $('board-picker'), previous = link, sys = Number(picker.value);
+  if (!previous?.board || sys === previous.board.sys) return;
+  if (operation || opening || performance.now() < motorUntil ||
+      (document.querySelector('#outputs tr.selected, #modes .changed') &&
+       !confirm('Незаписані зміни серв або режимів буде скинуто. Перейти на SYS '+sys+'?'))) {
+    picker.value = previous.board.sys;
+    return;
+  }
+  picker.blur();
+  const hub = previous.hub;
+  clearBoard();
+  previous.release();
+  const current = link = new BoardLink(hub,onMessage,sys);
+  set('notice','Вибрано борт SYS '+sys+'.');
+  render();
+  try { await startBoard(current); }
+  catch (error) { if (link === current) set('notice',error.message); }
+};
+
 $('transport').onchange = () => {
   set('notice', $('transport').value === 'UDP'
     ? (location.hostname === '127.0.0.1' ? 'UDP · Надішли MAVLink на IP цього ПК та вибраний порт.'
-      : 'Відкриється локальна MiniArdu. Якщо вона недоступна, запусти ярлик MiniArdu на ПК.')
+      : 'Відкриється локальна сторінка. Якщо вона недоступна, запусти START-UDP.cmd з репозиторію на цьому ПК.')
     : 'Підключи контролер через USB і вибери його COM-порт.');
   render();
 };
@@ -624,7 +665,7 @@ $('connect').onclick = async () => {
     }
     if ($('transport').value === 'UDP') {
       if (location.hostname !== '127.0.0.1' || !location.hash) {
-        location.assign('http://127.0.0.1:18765/udp?port=' + encodeURIComponent($('udp-port').value));
+        location.assign('http://127.0.0.1:18766/udp?port=' + encodeURIComponent($('udp-port').value));
         return;
       }
       port = await openUdp($('udp-port').value);
@@ -633,27 +674,21 @@ $('connect').onclick = async () => {
       await port.open({ baudRate: +$('baud').value, bufferSize: 65536 });
     }
     window.mavInspector?.clear();
-    const current = new BoardLink(port, onMessage, error => {
-      if (link !== current) return;
+    const hub = new LinkHub(port, error => {
+      if (link?.hub !== hub) return;
       set('notice', error ? `Зв’язок перервався. ${error.message}` : 'USB-зв’язок закрито.');
       void disconnect();
     });
-    link = current;
+    const current = link = new BoardLink(hub, onMessage);
     set('notice', 'Порт відкрито. Очікую HEARTBEAT від ArduPilot…');
     const started = performance.now();
     while (link === current && !current.online) {
-      await Promise.race([sleep(150), current.reading]);
+      await Promise.race([sleep(150), hub.reading]);
       if (!current.online && performance.now() - started > 7000) throw new Error('Немає HEARTBEAT. Перевір порт і джерело телеметрії.');
     }
     if (link !== current) return;
     set('notice', 'ArduPilot підключено.');
-    void readParams();
-    void requestChannels(current).catch(error => { if (link === current) set("rc-info",error.message); });
-    for (const [id, interval] of [[1,500000],[24,500000],[27,300000],[30,100000],[36,200000],[100,300000],[132,300000],[147,700000],
-      [11030,300000],[11031,300000],[11032,300000]]) {
-      if (!current.board.v2 && id > 255) continue;
-      await current.send(76, command(current.board, 511, [id, interval]));
-    }
+    await startBoard(current);
   } catch (error) {
     if (link) await disconnect();
     else if (port?.readable) await port.close().catch(() => {});
@@ -861,9 +896,9 @@ async function editParam(name, fromFile = false) {
     set('diff-status', 'Значення не відповідає типу параметра MAVLink.');
     return;
   }
-  if (/^SERVO\d+_FUNCTION$/.test(name) && value >= 33 && value <= 36 &&
+  if (/^SERVO\d+_FUNCTION$/.test(name) && motorNumber(value) &&
       value !== param.value && servoFunctions().some(p => p.value === value))
-    return swapOutput(value-32,name,'diff-status');
+    return swapOutput(motorNumber(value),name,'diff-status');
   await run('write-param', async () => {
     if (!link?.online || (link.board.payload[6] & 128)) throw new Error('Запис скасовано. Борт має бути роззброєний.');
     param.value = await link.setParam(param, value);
@@ -1004,16 +1039,17 @@ $('save-params').onclick = () => {
   const url = URL.createObjectURL(new Blob([contents], { type: 'text/plain' }));
   const download = document.createElement('a');
   download.href = url;
-  download.download = 'MiniArdu-board.param';
+  download.download = 'MiniArdu-SYS' + (link?.board?.sys ?? 0) + '-' + new Date().toISOString().slice(0,10) + '.param';
   download.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
 $('props').onchange = render;
 function runMotor(motor,sequential) { return run('motor', async () => {
-  const count = sequential ? motorCount() : 1;
+  const steps = motorSteps().length;
+  const count = sequential ? steps : 1;
   const power = +$('throttle').value, duration = +$('seconds').value;
-  if (!count || motor > (motorCount() || 12)) throw new Error('Перевір конфігурацію рами.');
+  if (!steps || motor > steps) throw new Error('Перевір конфігурацію рами.');
   if (!link?.online || !isCopter(link.board.payload[4]) || (link.board.payload[6] & 128) ||
       !$('props').checked || performance.now() < motorUntil) throw new Error('Перевір зв’язок, ARM і пропелери.');
   if (!Number.isInteger(power) || power < 1 || power > 15 || duration < 0.5 || duration > 3 ||
