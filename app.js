@@ -22,18 +22,13 @@ const groups = [
   ['PreArm і failsafe', /^(ARMING|FS_)/], ['PID і налаштування польоту', /^(ATC|PID|PSC|ACRO|ANGLE|WPNAV)/],
   ['Інші', /^/],
 ];
-const cards = [
-  ['heartbeat', 'MAVLink'], ['precheck', 'PreArm'], ['gps', 'GPS'], ['range', 'LiDAR / далекомір'],
-  ['gyro', 'Гіроскоп'], ['accel', 'Акселерометр'], ['mag', 'Компас'], ['baro', 'Барометр'],
-  ['flow', 'Оптичний потік'], ['battery', 'Акумулятор'], ['radio', 'Пульт / RC'], ['esc-signal', 'ESC'],
-];
 const protocolNames = new Map([[-1,'Вимкнено'],[0,'Console'],[1,'MAVLink 1'],[2,'MAVLink 2'],[5,'GPS'],
   [9,'Далекомір'],[11,'LiDAR 360'],[16,'ESC телеметрія'],[18,'Оптичний потік'],[23,'RCIN'],[28,'Lua'],
   [32,'MSP'],[33,'DJI FPV'],[42,'DisplayPort'],[43,'MAVLink HL'],[45,'DDS']]);
 const baudCodes = new Map([[1,1200],[2,2400],[4,4800],[9,9600],[19,19200],[38,38400],[57,57600],
   [111,111100],[115,115200],[230,230400],[460,460800],[921,921600],[1500,1500000],[2000,2000000]]);
 
-let link, page = 'overview', opening = false, operation = '', uartBusy = false, uartNext = 0;
+let link, page = 'diagnostics', opening = false, operation = '', uartBusy = false, uartNext = 0;
 const rawChannels = new Map();
 let lastPrearmPass = 0;
 let loadingParams = null;
@@ -42,19 +37,8 @@ let live = new Map(), esc = new Map(), ranging = new Map(), batteries = new Map(
 let reference = null, firmware = null, motorUntil = 0, uartSample = -Infinity, uartError = '';
 const numeric = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 3 });
 
-for (const [key, title] of cards) {
-  const card = document.createElement('article');
-  card.className = 'card';
-  for (const [tag, id, text, type] of [['h2', '', title, ''], ['p', key, 'Очікую дані', 'signal'], ['p', key + '-detail', '', 'detail']]) {
-    const node = document.createElement(tag);
-    if (id) node.id = id;
-    node.className = type;
-    node.textContent = text;
-    card.append(node);
-  }
-  const headline = ['heartbeat', 'precheck', 'battery', 'radio', 'esc-signal'].includes(key);
-  $(headline ? 'summary' : 'checks').append(card);
-}
+// Status of each part of the board, read by the «Діагностика» screen.
+const health = new Map();
 for (const [index, [name]] of groups.entries()) $('group').add(new Option(name, index));
 function servoFunctions() {
   return [...configured.values()].filter(p => /^SERVO[0-9]+_FUNCTION$/.test(p.name))
@@ -171,11 +155,7 @@ function tableRow(body, values) {
   return row;
 }
 
-function card(id, text, detail = '', state = '') {
-  set(id, text);
-  set(id + '-detail', detail);
-  $(id).dataset.state = state;
-}
+function card(id, text, detail = '', state = '') { health.set(id, { text, detail, state }); }
 
 function fresh(item, ms = 3500) {
   return item && performance.now() - item.time < ms ? item.message : undefined;
@@ -286,7 +266,6 @@ function render() {
   $('file').disabled=operation==='batch';
   $('save-params').disabled = !paramsComplete || disabled;
   $('read-uart').disabled = !online || disabled || Boolean(loadingParams);
-  $('prearm').disabled = !online || armed || disabled;
   $('reboot').disabled = udp || !online || armed || disabled;
   $('flash').disabled = !firmware || Boolean(link) || disabled || !supported;
   motorOptions(!online || armed || !isCopter(link?.board?.payload[4]) || disabled ||
@@ -305,7 +284,7 @@ function render() {
   if (imu) {
     for (const [key, offset, unit] of [['gyro', 14, 'мрад/с'], ['accel', 8, 'мg']]) {
       const xyz = [0, 2, 4].map(i => imu.data.getInt16(offset + i, true));
-      set(key + '-detail', `X ${xyz[0]} · Y ${xyz[1]} · Z ${xyz[2]} ${unit}`);
+      health.get(key).detail = (`X ${xyz[0]} · Y ${xyz[1]} · Z ${xyz[2]} ${unit}`);
     }
   }
   card('heartbeat', online ? 'Є зв’язок' : 'Немає HEARTBEAT',
@@ -319,18 +298,16 @@ function render() {
   card('precheck', armed ? 'Борт озброєний' : blocked ? 'Є блокування' :
     prearm[2] === 'ok' ? 'Перевірка пройдена' : 'Немає підтвердження',
     blocked ? (reasons[0] || 'Очікую причину від борта') : '', blocked ? 'warn' : prearm[2]);
-  $('blocks').hidden = !blocked;
-  set('blocks', blocked ? 'PreArm · ' + (reasons.join(' · ') ||
-    'Борт не передав причину. Натисни «Перевірити PreArm» для повторної перевірки.') : '');
+  health.get('precheck').reasons = blocked ? reasons : [];
   const calibration = [...log].filter(item => performance.now() - item.time < 45000 &&
     /calibrat|prearm:.*(?:accel|compass|gyros?)/i.test(item.text));
   const mag = online && fresh(live.get(191));
   const magResult = online && fresh(live.get(192), 45000);
-  set('calibration', mag ? `Компас ${mag.payload[12] + 1} · калібрування ${mag.payload[16]}%`
+  card('calibration', mag ? `Компас ${mag.payload[12] + 1} · калібрування ${mag.payload[16]}%`
     : magResult ? `Компас ${magResult.payload[40] + 1} · ${magResult.payload[42] === 4
       ? (magResult.payload[43] ? 'калібрування збережено' : 'калібрування завершено, очікує збереження')
       : `статус калібрування ${magResult.payload[42]}`}`
-      : calibration[0]?.text || 'Окремих повідомлень про калібрування немає.');
+      : calibration[0]?.text || '');
 
   const gps = online ? fresh(live.get(24)) : undefined;
   const fix = gps?.payload[28];
@@ -356,73 +333,12 @@ function render() {
     status ? `${current >= 0 ? numeric.format(current / 100) + ' А' : 'Струм невідомий'}${remaining >= 0 ? ' · ' + remaining + '%' : ''}` : '',
     status && voltage !== 65535 && voltage > 0 ? 'ok' : '');
 
-  window.guideView?.render();
-  if (page === 'diagnostics') window.renderDiagnostics?.();
-  if (page === 'overview') renderChannels(online);
+  window.renderDiagnostics?.();
   if (page === 'uart') renderUart();
   if (page === 'inspector') window.mavInspector?.paint();
   window.channelView?.render();
   window.frameView?.();
   window.quickView?.();
-}
-
-function renderChannels(online) {
-  const rc = online ? fresh(live.get(65)) : undefined;
-  const count = rc?.payload[40] || 0;
-  const rssi = rc?.payload[41];
-  const present = rc ? Array.from({ length: Math.min(18, count) }, (_, i) => rc.data.getUint16(4 + 2 * i, true)) : [];
-  const valid = present.filter(value => value !== 0 && value !== 65535).length;
-  card('radio', valid ? `${valid} каналів із даними` : 'Немає значень каналів',
-    rc ? `RC_CHANNELS${rc.raw ? '_RAW' : ''}${rssi !== 255 ? ' · RSSI ' + rssi + '/254' : ''}` : 'Очікую RC_CHANNELS', valid ? 'ok' : '');
-  $('rc').replaceChildren();
-  set('channel-count', valid ? valid + ' активних' : '');
-  present.forEach((value, index) => {
-    const available = value > 0 && value !== 65535;
-    const row = tableRow($('rc'), ['CH' + (index + 1), '', available ? value : '—']);
-    const roles = window.channelView?.roles(index+1) || [];
-    if (roles.length) {
-      const hint = document.createElement('div');
-      hint.className = 'rc-summary';
-      hint.textContent = roles.join(' · ');
-      row.cells[0].append(hint);
-    }
-    if (available) {
-      const track = document.createElement('div');
-      track.className = 'track';
-      track.style.setProperty('--position', Math.max(0, Math.min(100, (value - 1000) / 10)) + '%');
-      track.setAttribute('aria-hidden', 'true');
-      row.cells[1].append(track);
-    }
-  });
-  const entries = online ? [...esc.entries()].filter(([, info]) => performance.now() - info.time < 3500) : [];
-  card('esc-signal', entries.length ? `${entries.length} ESC з телеметрією` : 'Немає свіжих даних ESC',
-    link?.board?.v2 ? '' : 'Потрібен MAVLink 2', entries.length ? 'ok' : '');
-  $('esc').replaceChildren();
-  for (const [, info] of entries.sort((a, b) => a[0] - b[0])) tableRow($('esc'), info.values);
-  $('batteries').replaceChildren();
-  if (online) {
-    for (const [id, item] of [...batteries].sort((a, b) => a[0] - b[0])) {
-      const msg = fresh(item, 6000);
-      if (!msg) continue;
-      const d = msg.data;
-      const cells = [10,12,14,16,18,20,22,24,26,28,41,43,45,47]
-        .map(offset => d.getUint16(offset, true)).filter(voltage => voltage && voltage !== 65535);
-      const current = d.getInt16(30, true), used = d.getInt32(0, true), remaining = d.getInt8(35);
-      const temp = d.getInt16(8, true);
-      tableRow($('batteries'), [id + 1, cells.length ? numeric.format(cells.reduce((a,b) => a + b, 0) / 1000) : null,
-        current !== -1 ? numeric.format(current / 100) : null, used >= 0 ? used : null,
-        remaining >= 0 ? remaining + '%' : null, temp !== 32767 ? numeric.format(temp / 100) : null]);
-    }
-  }
-  for (const id of ['rc', 'esc', 'batteries']) {
-    const body = $(id);
-    if (!body.rows.length) {
-      const cell = body.insertRow().insertCell();
-      cell.colSpan = body.closest('table').tHead.rows[0].cells.length;
-      cell.className = 'empty';
-      cell.textContent = online ? 'Очікую телеметрію' : 'Підключи борт для перегляду';
-    }
-  }
 }
 
 function renderUart() {
@@ -604,7 +520,7 @@ async function disconnect() {
 async function startBoard(current) {
   void readParams();
   void requestChannels(current).catch(error => { if (link === current) set("rc-info",error.message); });
-  for (const [id, interval] of [[1,500000],[24,500000],[27,300000],[30,100000],[36,200000],[100,300000],[132,300000],[147,700000],
+  for (const [id, interval] of [[1,500000],[24,500000],[27,300000],[29,500000],[30,100000],[36,200000],[100,300000],[124,500000],[132,300000],[147,700000],
     [11030,300000],[11031,300000],[11032,300000]]) {
     if (!current.board.v2 && id > 255) continue;
     await current.send(76, command(current.board, 511, [id, interval]));
@@ -1066,7 +982,7 @@ function runMotor(motor,sequential) { return run('motor', async () => {
   }
 }, 'motor-status'); }
 
-$('prearm').onclick = () => run('prearm', async () => {
+const requestPrearm = () => run('prearm', async () => {
   const result = await link.cmd(401, []);
   set('notice', result.payload[2] === 0 ? 'Запит PreArm прийнято. Дивись статус і повідомлення борта.'
     : `Запит PreArm відхилено. MAV_RESULT ${result.payload[2]}.`);
