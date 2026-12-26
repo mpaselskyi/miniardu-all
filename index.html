@@ -142,11 +142,18 @@
           </div>
         </details>
         <div class="controls">
-          <button id="read-params" class="primary" disabled>Зчитати з борта</button>
-          <button id="save-params" disabled>Зберегти .param</button>
-          <label class="file">Файл еталона <input id="file" type="file" accept=".param,.parm,.params,.txt,.csv"></label>
-          <button id="compare" class="primary" disabled>Порівняти з бортом</button>
-
+          <button id="read-params" disabled>Зчитати з борта</button>
+          <button id="load-params" disabled title="Значення з файлу стануть незаписаними змінами">Завантажити файл</button>
+          <button id="compare">Порівняти з файлом</button>
+          <button id="compare-close" hidden></button>
+          <button id="save-params" disabled>Зберегти у файл</button>
+          <span class="param-write">
+            <button id="write-params" class="primary" disabled>Записати зміни · 0</button>
+            <button id="cancel-params" disabled>Скасувати зміни</button>
+            <button id="stop-params" hidden>Зупинити</button>
+          </span>
+          <input id="load-file" type="file" accept=".param,.parm,.params,.txt,.csv" aria-label="Файл із параметрами для борта" hidden>
+          <input id="file" type="file" accept=".param,.parm,.params,.txt,.csv" aria-label="Файл для порівняння" hidden>
         </div>
         <div class="controls groups">
           <input id="search" type="search" aria-label="Пошук параметра" placeholder="Назва, опис або прапорець…">
@@ -155,8 +162,9 @@
           <label>Група <select id="group"></select></label>
           <label title="Приховати параметри з позначкою ReadOnly"><input type="checkbox" id="hide-special" checked> Сховати лише для читання</label>
           <label><input id="only-diff" type="checkbox"> Тільки різниця</label>
+          <label><input id="only-drafts" type="checkbox"> Лише незаписані</label>
         </div>
-        <p class="muted" id="diff-status" role="status">Вибери файл параметрів.</p>
+        <p class="muted" id="diff-status" role="status"></p>
         <div id="param-workspace">
         <div class="table-box" id="param-scroll" tabindex="0" aria-label="Таблиця параметрів"><table id="param-table">
           <colgroup><col><col><col><col><col></colgroup>
@@ -270,16 +278,6 @@
       </div>
     </section>
   </main>
-  <dialog id="batch" aria-labelledby="batch-title">
-      <div class="batch-head"><h2 id="batch-title">Порівняння параметрів</h2><button id="batch-close" aria-label="Закрити порівняння">×</button></div>
-      <p id="batch-file"></p>
-      <label><input type="checkbox" id="batch-hide" checked> Сховати лише для читання <strong id="batch-hidden"></strong></label>
-      <div class="controls"><label><input id="batch-all" type="checkbox"> Вибрати всі зміни</label><input id="batch-search" type="search" placeholder="Фільтр за назвою" aria-label="Фільтр відмінностей"><button id="batch-backup">Зберегти копію .param</button></div>
-      <div class="batch-list"><table><thead><tr><th>Параметр</th><th>На борту</th><th>З файлу</th><th>Стан</th></tr></thead><tbody id="batch-rows"></tbody></table></div>
-      <progress id="batch-progress" hidden></progress>
-      <p id="batch-status" role="status"></p>
-      <div class="batch-foot"><button id="batch-stop" hidden>Зупинити після поточного</button><button id="batch-write" class="primary">Записати всі відмінності</button></div>
-    </dialog>
     <dialog id="mask-editor" aria-labelledby="mask-title">
       <div class="mask-head">
         <small id="mask-kind"></small><h2 id="mask-title"></h2>

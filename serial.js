@@ -106,7 +106,8 @@ const comPorts = (() => {
     fetch('/miniardu-ready').then(answer => answer.text())
       .then(text => { if (text === 'MiniArduAll') location.replace('/start' + location.search); }).catch(() => {});
   }
-  void refresh();
+  // The first answer may come before the other scripts are ready.
+  addEventListener('DOMContentLoaded', () => void refresh());
   setInterval(() => { if (!document.hidden) void refresh(); }, 2000);
   return { choose, candidates, same, refresh, get listed() { return Boolean(list); },
     get usable() { return Boolean(list) || 'serial' in navigator; } };

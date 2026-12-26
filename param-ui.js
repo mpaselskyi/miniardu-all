@@ -94,6 +94,8 @@ const paramTable=(()=>{
   let draftsOf=null;
   const dirty=()=>draftsOf===configured && drafts.size>0;
   function forget(name) { drafts.delete(name); free.delete(name); }
+  // Unsaved values belong to one reading of the board.
+  function own() { if (draftsOf!==configured) { draftsOf=configured; drafts.clear(); free.clear(); } }
   let names=[], actual, differences, filter, first=-1, end=-1, frameId;
   const panel=el('params');
   const expand=el('param-expand');
@@ -177,7 +179,7 @@ const paramTable=(()=>{
     return button;
   }
   // The value field of a row. Enter saves, Escape restores the value of the board.
-  function editor(name,current,row,save) {
+  function editor(name,current,row,save,undo) {
     const values=paramInfo(name)?.values;
     const list=values && !paramInfo(name).bits && !free.has(name);
     const field=document.createElement(list?'select':'input');
@@ -198,13 +200,14 @@ const paramTable=(()=>{
       field.value=shown();
       field.title=list ? field.selectedOptions[0]?.text || '' : 'Enter записує, Esc повертає';
       row.classList.toggle('edited',drafts.has(name));
-      save.hidden=!drafts.has(name);
+      save.hidden=undo.hidden=!drafts.has(name);
     };
     const take=text=>{
       if (text.trim()===valueText(current)) drafts.delete(name);
       else drafts.set(name,text);
       row.classList.toggle('edited',drafts.has(name));
-      save.hidden=!drafts.has(name);
+      save.hidden=undo.hidden=!drafts.has(name);
+      paramWriter.controls();
     };
     field.oninput=()=>{ if (field.value!=='custom') take(field.value); };
     if (list) field.onchange=()=>{
@@ -216,14 +219,14 @@ const paramTable=(()=>{
       input?.select();
     };
     field.onkeydown=event=>{
-      if (event.key==='Enter' && drafts.has(name)) { event.preventDefault(); void editParam(name,false,drafts.get(name)); }
+      if (event.key==='Enter' && drafts.has(name)) { event.preventDefault(); void editParam(name,drafts.get(name)); }
       if (event.key==='Escape' && (drafts.has(name) || free.has(name))) {
         event.stopPropagation();
-        forget(name);
-        paint(true);
+        undo.onclick();
       }
     };
-    save.onclick=()=>void editParam(name,false,drafts.get(name));
+    undo.onclick=()=>{ forget(name); paint(true); paramWriter.controls(); };
+    save.onclick=()=>void editParam(name,drafts.get(name));
     refresh();
     return {field,take:text=>{ take(text); refresh(); if (field.value!==text) paint(true); }};
   }
@@ -251,7 +254,10 @@ const paramTable=(()=>{
     const editable=!locked && current!==undefined && Boolean(configured.get(name)?.type);
     const save=action('Записати',null,'edit-param save-param');
     save.setAttribute('aria-label','Записати '+name);
-    const edit=editable && editor(name,current,row,save);
+    const undo=action('↺',null,'edit-param');
+    undo.title='Повернути значення борта';
+    undo.setAttribute('aria-label','Скасувати зміну '+name);
+    const edit=editable && editor(name,current,row,save,undo);
     for (const [v,kind] of [[file,'file'],[current,'board'],[typical,'default']]) {
       const cell=row.insertCell();
       if (kind==='board' && edit) {
@@ -282,10 +288,15 @@ const paramTable=(()=>{
     if (status.textContent) cell.append(status);
     if (!locked && file!==undefined && current!==undefined && file!==current) {
       row.classList.add('different');
-      cell.append(action('З файлу',()=>editParam(name,true),'edit-param'));
+      if (edit) {
+        const fill=action('З файлу',()=>edit.take(valueText(file)),'edit-param');
+        fill.title='Підставити значення з файлу';
+        fill.setAttribute('aria-label','Підставити з файлу '+name);
+        cell.append(fill);
+      }
     }
     if (edit) {
-      cell.append(save);
+      cell.append(save,undo);
       if (mask) {
         const flags=action('Прапорці',()=>editParam(name),'edit-param mask-action');
         flags.setAttribute('aria-label','Прапорці '+name);
@@ -329,8 +340,14 @@ const paramTable=(()=>{
     frameId=requestAnimationFrame(()=>{frameId=0;paint();});
   },{passive:true});
   new ResizeObserver(()=>paint()).observe(viewport);
-  return {select,forget,dirty,update(keys,values,diff,mode) {
-    if (draftsOf!==configured) { draftsOf=configured; drafts.clear(); free.clear(); }
+  return {select,forget,dirty,
+    has:name=>draftsOf===configured && drafts.has(name),
+    drafts:()=>draftsOf===configured ? [...drafts] : [],
+    draft(name,text) { own(); free.delete(name); drafts.set(name,text); },
+    forgetAll() { drafts.clear(); free.clear(); },
+    keep(map) { draftsOf=map; },
+    update(keys,values,diff,mode) {
+    own();
     if (picked && !keys.includes(picked)) select('',false);
     if (picked && !el('param-help').hidden && values.get(picked)!==actual?.get(picked)) describeParameter(picked,el('help-body'));
     if (mode!==filter) viewport.scrollTop=0;

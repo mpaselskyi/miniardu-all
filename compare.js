@@ -1,87 +1,28 @@
-(() => {
-  const dialog=$('batch'), body=$('batch-rows'), all=$('batch-all'), save=$('batch-write');
+// Writes every unsaved value of the parameter table, each confirmed by the board.
+window.paramWriter=(()=>{
   const limits={1:[0,255],2:[-128,127],3:[0,65535],4:[-32768,32767],5:[0,4294967295],6:[-2147483648,2147483647]};
-  let list=[], board, source, params, writing=false, stopped=false, uncertain=false;
-  function problem(p,v) {
-    if (!p) return 'Немає на борту';
-    const span=limits[p.type];
-    if (!Number.isFinite(v) || Math.fround(v)!==v) return 'Втрата точності';
-    if (p.type===9) return '';
-    if (!span || !Number.isInteger(v) || v<span[0] || v>span[1]) return 'Несумісний тип';
-    return '';
+  let writing=false, stopped=false;
+  function problem(param,value) {
+    if (!param) return 'немає на борту';
+    if (!Number.isFinite(value) || Math.fround(value)!==value) return 'втрата точності';
+    if (param.type===9) return '';
+    const span=limits[param.type];
+    return span && Number.isInteger(value) && value>=span[0] && value<=span[1] ? '' : 'не той тип';
   }
-  function allowed() {
-    return board && board===link && board.online && !(board.board.payload[6]&128) &&
-      paramsComplete && params===configured && reference===source && performance.now()>=motorUntil && !uncertain;
+  // The value of a typed text, or NaN. Fractions are rounded to the board's float, whole numbers must fit exactly.
+  function number(text) {
+    const value=text.trim() ? Number(text.trim().replace(',','.')) : NaN;
+    return Number.isInteger(value) ? value : Math.fround(value);
   }
-  const hide=$('batch-hide');
-  const changes=()=>list.filter(i=>i.box.checked && !i.issue && !i.done && !i.row.hidden);
-  function filterRows() {
-    const query=$('batch-search').value.trim().toUpperCase();
-    let count=0;
-    for(const i of list) {
-      const special=paramProtection.locked(i.name);
-      if (special) count++;
-      if (special && hide.checked) i.box.checked=false;
-      i.row.hidden=(special && hide.checked) || !i.name.includes(query);
-    }
-    set('batch-hidden','· '+count);
-    update();
+  // Why nothing can be written now, or an empty string.
+  function blocked() {
+    if (!link?.online) return 'Підключи борт.';
+    if (link.board.payload[6]&128) return 'Борт озброєний. Роззброй його.';
+    if (!paramsComplete || uncertainMap===configured) return 'Зчитай параметри з борта.';
+    if (performance.now()<motorUntil) return 'Триває тест мотора.';
+    return operation || opening ? 'Дочекайся завершення попередньої дії.' : '';
   }
-  function update() {
-    if (writing) return;
-    const eligible=list.filter(item=>!item.issue&&!item.done&&!item.row.hidden);
-    const n=changes().length;
-    all.checked=n>0 && n===eligible.length;
-    all.indeterminate=n>0 && n<eligible.length;
-    all.disabled=!eligible.length;
-    save.disabled=!n||!allowed()||!!operation;
-    save.textContent=(n && n===eligible.length && all.checked?'Записати всі видимі зміни':'Записати вибрані')+' · '+n;
-    set('batch-status',!allowed()?'Потрібні зв’язок, роззброєний борт і повністю зчитані параметри.':
-      n ? 'Вибрано '+n+' · Перед записом збережи копію параметрів.' :
-      'Немає вибраних змін.');
-  }
-  function show() {
-    board=link; params=configured; source=reference; uncertain=false;
-    if (!board?.online || !paramsComplete || !source) return;
-    list=[];body.replaceChildren();
-    hide.disabled=false;hide.checked=$('hide-special').checked;
-    $('batch-backup').disabled=false;
-    $('batch-search').disabled=false;
-    $('batch-search').value='';
-    $('batch-progress').hidden=true;
-    let same=0;
-    for (const [name,value] of source) {
-      const param=params.get(name);
-      if (param?.value===value) { same++;continue; }
-      const issue=paramProtection.locked(name)?'Лише читання':problem(param,value);
-      const row=tableRow(body,['',param?describedValue(name,param.value):'—',describedValue(name,value),issue||'Відрізняється']);
-      const label=document.createElement('label');
-      const box=document.createElement('input');
-      box.type='checkbox';box.checked=!issue;box.disabled=!!issue;
-      box.onchange=update;
-      label.append(box,' '+name);
-      row.cells[0].append(label);
-      row.dataset.state=issue?'warn':'';
-      list.push({name,value,param,original:param?.value,row,box,issue});
-    }
-    const unavailable=list.filter(i=>i.issue).length;
-    set('batch-file',($('file').files[0]?.name||'Еталон')+' · SYS '+board.board.sys+' · Збігів '+same+' · Змін '+(list.length-unavailable)+' · Пропущено '+unavailable+' · Лише на борту '+(params.size-same-list.filter(i=>i.param).length));
-    filterRows();
-    dialog.showModal();
-    dialog.querySelector('.batch-list').scrollTop=0;
-  }
-  $('compare').onclick=async()=>{
-    if (!paramsComplete) await readParams();
-    if (paramsComplete && !operation) show();
-  };
-  $('batch-backup').onclick=()=>$('save-params').click();
-  $('batch-close').onclick=()=>dialog.close();
-  dialog.oncancel=e=>{if(writing)e.preventDefault();};
-  all.onchange=()=>{for (const i of list) if(!i.box.disabled && !i.row.hidden)i.box.checked=all.checked;update();};
-  hide.onchange=()=>{ $('hide-special').checked=hide.checked; drawParams(); filterRows(); };
-  $('batch-search').oninput=filterRows;
-  $('batch-stop').onclick=()=>{stopped=true;$('batch-stop').disabled=true;};
+  // Motor outputs that change owners are switched off first, so no motor ever has two outputs.
   function plan(entries) {
     const final=new Map(entries.map(i=>[i.name,i.value]));
     const output=servoFunctions().filter(p=>final.has(p.name));
@@ -97,61 +38,157 @@
       .map(param=>({param,name:param.name,value:0,temporary:true}));
     return [...release,...entries];
   }
-  save.onclick=async()=>{
-    if (!allowed() || writing || operation) return;
-    const entries=changes();
+  // Ask for the value once more when the confirmation did not come. Undefined means the board is silent.
+  async function valueOnBoard(board,name) {
+    const request=new Uint8Array(20);
+    request.set([255,255,board.board.sys,board.board.comp]);
+    request.set(new TextEncoder().encode(name),4);
+    try {
+      const reply=await board.request(20,request,m=>m.id===22 && textAt(m.payload.subarray(8,24))===name);
+      return reply.data.getFloat32(0,true);
+    } catch { return undefined; }
+  }
+  function controls() {
+    const n=paramTable.drafts().length, why=blocked();
+    $('write-params').textContent='Записати зміни · '+n;
+    $('write-params').disabled=!n || Boolean(why) || writing;
+    $('write-params').title=n && !writing ? why : '';
+    $('cancel-params').disabled=!n || writing;
+    $('stop-params').hidden=!writing;
+  }
+  async function write() {
+    const say=text=>set('diff-status',text), why=blocked();
+    if (writing || why) return say(why);
+    const board=link, params=configured;
+    const entries=paramTable.drafts().map(([name,text])=>({name,value:number(text),param:params.get(name)}));
+    if (!entries.length) return;
+    const wrong=entries.filter(i=>paramProtection.locked(i.name) || problem(i.param,i.value));
+    if (wrong.length) return say('Нічого не записано. Виправ значення: '+names(wrong.map(i=>i.name))+'.');
+    let queue;
+    try { queue=plan(entries); } catch(e) { return say('Нічого не записано. '+e.message+'.'); }
     if (document.querySelector('#outputs tr.selected, #modes .changed') &&
         !confirm('Запис скине незаписані зміни серв і режимів. Продовжити?')) return;
-    if (!entries.length) return;
-    let queue;
-    try { queue=plan(entries); } catch(e) {set('batch-status',e.message);return;}
-    if (entries.some(i=>i.original!==i.param.value)) return set('batch-status','Дані змінилися. Повтори порівняння.');
     const temporary=queue.length-entries.length;
-    if (!confirm('Записати '+entries.length+' змін на SYS '+board.board.sys+'?'+
-      (temporary?' Для обміну моторів тимчасово вимикаються виходи · '+queue.slice(0,temporary).map(i=>i.name).join(', ')+'.':'')+
-      '\nЗапис послідовний. При перериванні підтверджені зміни залишаться на борту.')) return;
-    writing=true; stopped=false;hide.disabled=true;
-    for(const i of list)i.box.disabled=true;
-    for(const id of ['batch-close','batch-write','batch-all','batch-backup','batch-search'])$(id).disabled=true;
-    const bar=$('batch-progress');bar.hidden=false;bar.max=queue.length;bar.value=0;
-    $('batch-stop').hidden=false;$('batch-stop').disabled=false;
-    let done=0,reason='',inFlight;
+    if (!confirm('Записати на SYS '+board.board.sys+' змін: '+entries.length+'?\n'+
+      entries.slice(0,12).map(i=>i.name+' · '+valueText(i.param.value)+' → '+valueText(i.value)).join('\n')+
+      (entries.length>12?'\n… ще '+(entries.length-12):'')+
+      (temporary?'\nДля обміну моторів тимчасово вимикаються виходи: '+queue.slice(0,temporary).map(i=>i.name).join(', ')+'.':''))) return;
+    if (board!==link || params!==configured || blocked()) return say('Нічого не записано. '+(blocked() || 'Борт змінився.'));
+    writing=true; stopped=false;
+    const failed=[];
+    let done=0, reason='', unknown=false;
+    // A closed connection also clears the table with its unsaved values.
+    const lost=()=>'Зв’язок перервався.'+(params!==configured?' Незаписані зміни скинуто: підключись і внеси їх ще раз.':'');
     await run('batch',async()=>{
+      controls();
       try {
-        for (const item of queue) {
-          if (stopped) {reason='Зупинено користувачем.';break;}
-          if (!allowed()) throw new Error('Змінився стан борта або зв’язку.');
-          inFlight=item;
-          set('batch-status','Запис '+item.name+' · '+bar.value+' / '+queue.length);
-          const result=await board.setParam(item.param,item.value);
+        for (const [index,item] of queue.entries()) {
+          if (stopped) { reason='Зупинено.'; break; }
+          if (board!==link || params!==configured || !board.online) { reason=lost(); break; }
+          if (board.board.payload[6]&128) { reason='Борт озброєно, запис зупинено.'; break; }
+          say('Записую '+item.name+' · '+(index+1)+' / '+queue.length);
+          let result;
+          try { result=await board.setParam(item.param,item.value); }
+          catch { result=board.online ? await valueOnBoard(board,item.name) : undefined; }
+          if (board!==link || params!==configured) { reason=lost(); break; }
+          if (result===undefined) {
+            unknown=true;
+            failed.push(item.name);
+            reason='Борт не відповідає.';
+            break;
+          }
           item.param.value=result;
-          if (result!==item.value) throw new Error(item.name+' · борт повернув '+result);
-          bar.value++;
-          if (!item.temporary) {
-            item.done=true;item.box.checked=false;done++;
-            item.row.dataset.state='ok';
-            item.row.cells[3].textContent='Підтверджено';
+          if (result===item.value) {
+            if (!item.temporary) { done++; paramTable.forget(item.name); }
+          } else {
+            failed.push(item.name+' (на борту '+valueText(result)+')');
+            // The next writes would give a motor two outputs.
+            if (temporary && /^SERVO\d+_FUNCTION$/.test(item.name)) { reason='Обмін моторів зупинено.'; break; }
           }
-          inFlight=null;
         }
-      } catch(e) {
-        reason=e.message;
-        if(inFlight?.row){inFlight.row.cells[3].textContent='Не підтверджено';inFlight.row.dataset.state='warn';}
       } finally {
+        writing=false;
         if (params===configured) {
-          if (inFlight || (done<entries.length && temporary)) {
-            uncertain=true; uncertainMap=configured;paramsComplete=false;
-          }
-          configured=new Map(configured);
-          if (uncertain) uncertainMap=configured;
+          const doubtful=unknown || (temporary>0 && done<entries.length);
+          // A new map makes the servo and mode pages show the written values.
+          paramTable.keep(configured=new Map(configured));
+          if (defaults && defaultsOf===params) defaultsOf=configured;
+          if (doubtful) { uncertainMap=configured; paramsComplete=false; }
+          if (!paramTable.drafts().length) $('only-drafts').checked=false;
           drawParams();
+          reason+=doubtful?' Зчитай параметри з борта ще раз.':'';
         }
       }
-    },'batch-status');
-    writing=false;hide.disabled=false;
-    $('batch-stop').hidden=true;
-    $('batch-close').disabled=false;
-    $('batch-search').disabled=false;
-    set('batch-status','Підтверджено '+done+' із '+entries.length+'. '+reason+(uncertain?' Зчитай борт повторно.':''));
+    },'diff-status');
+    writing=false;
+    controls();
+    say('Записано й підтверджено '+done+' із '+entries.length+'. '+
+      (failed.length?'Не записано: '+names(failed)+'. ':'')+reason);
+  }
+  const names=list=>list.slice(0,6).join(', ')+(list.length>6?' і ще '+(list.length-6):'');
+  // Values of a file become unsaved values of the table.
+  function take(file,label) {
+    const skipped=[], unknown=[], unfit=[];
+    let same=0, loaded=0;
+    for (const [name,value] of file) {
+      const param=configured.get(name);
+      if (!param) unknown.push(name);
+      else if (param.value===value) { same++; paramTable.forget(name); }
+      else if (paramProtection.locked(name)) skipped.push(name);
+      else if (problem(param,value)) unfit.push(name);
+      else { loaded++; paramTable.draft(name,valueText(value)); }
+    }
+    $('only-drafts').checked=loaded>0;
+    if (loaded) { $('search').value=''; $('group').value='0'; $('only-masks').checked=$('only-diff').checked=false; $('favorites').setAttribute('aria-pressed','false'); }
+    drawParams();
+    controls();
+    set('diff-status',label+' · '+(loaded?'змін '+loaded+', ще не записано':'відмінностей немає')+' · однакових '+same+
+      (skipped.length?' · лише для читання пропущено '+skipped.length:'')+
+      (unfit.length?' · не той тип: '+names(unfit):'')+
+      (unknown.length?' · немає на борту '+unknown.length+': '+names(unknown)+'. Частина може з’явитися після запису й перезавантаження.':''));
+  }
+  async function choose(input) {
+    const file=input.files[0];
+    input.value='';
+    return file && {name:file.name,values:parseParams(await file.text())};
+  }
+  $('load-params').onclick=()=>$('load-file').click();
+  $('load-file').onchange=async()=>{
+    try {
+      const board=link, file=await choose($('load-file'));
+      if (!file) return;
+      if (!paramsComplete) await readParams();
+      if (board!==link || !paramsComplete) throw new Error('Спершу зчитай параметри з борта.');
+      if (operation) throw new Error('Дочекайся завершення попередньої дії.');
+      take(file.values,file.name);
+    } catch(e) { set('diff-status',e.message); }
   };
+  $('compare').onclick=()=>$('file').click();
+  $('file').onchange=async()=>{
+    try {
+      const file=await choose($('file'));
+      if (!file) return;
+      reference=file.values;
+      $('compare-close').textContent='Закрити порівняння · '+file.name;
+      $('compare-close').hidden=false;
+      $('only-diff').checked=true;
+      if (loadingParams) void prioritize(loadingParams);
+      drawParams();
+    } catch(e) { set('diff-status',e.message); }
+  };
+  $('compare-close').onclick=()=>{
+    reference=null;
+    $('compare-close').hidden=true;
+    $('only-diff').checked=false;
+    drawParams();
+  };
+  $('write-params').onclick=()=>void write();
+  $('stop-params').onclick=()=>{ stopped=true; };
+  $('cancel-params').onclick=()=>{
+    paramTable.forgetAll();
+    $('only-drafts').checked=false;
+    drawParams();
+    controls();
+  };
+  return {controls};
 })();
