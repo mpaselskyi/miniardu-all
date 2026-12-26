@@ -350,8 +350,11 @@ function renderUart() {
   const prior = new Map([...table.rows].map(row => [row.dataset.port,row]));
   const reason = !link?.online ? 'Підключи контролер через USB або UDP.' : link.board.payload[6] & 128 ? 'Для перевірки потрібен роззброєний контролер.'
     : operation ? 'Триває інша операція.' : '';
-  set('uart-help',reason);
-  $('uart-help').hidden = !reason;
+  // The notice takes the place of the status line, so the table never moves. A short operation only disables buttons.
+  const notice = operation ? '' : reason;
+  set('uart-help',notice);
+  $('uart-help').hidden = !notice;
+  $('uart-status').hidden = Boolean(notice);
   const progress = $('param-progress');
   set('read-uart',loadingParams ? 'Зчитую параметри…' + (progress.hasAttribute('value') ? ' '+progress.value+' / '+progress.max : '')
     : 'Зчитати конфігурацію SERIALn');
@@ -387,6 +390,7 @@ function renderUart() {
       }
       action.firstChild.disabled = Boolean(reason);
       action.firstChild.title = reason;
+      window.uartSwap?.paint(port,action,reason);
       const known = recognised.get(port) || '';
       const note = action.querySelector('.port-found') || action.appendChild(document.createElement('small'));
       note.className = 'port-found';
@@ -397,6 +401,7 @@ function renderUart() {
     if (entry?.dropped > 0) row.cells[6].dataset.state = 'warn';
   }
   for (const row of prior.values()) row.remove();
+  window.uartSwap?.status(reason);
   set('uart-status', uartError || (hasFreshSample ? 'Живі лічильники з @SYS/uarts.txt'
     : link?.online ? 'Очікую знімок @SYS/uarts.txt…' : 'Підключи борт для живих лічильників.'));
 }
@@ -549,7 +554,7 @@ function clearBoard() {
   uartSample = -Infinity;
   set('hex','');
   set('port-result','');
-  $('port-progress').hidden=true;
+  uartProgress('port','Перевірка порту',0,'Натисни «Пробити» біля потрібного порту.','idle');
   loadingParams = null;
   paramsComplete = false;
   $('loading-params').hidden = true;

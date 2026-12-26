@@ -206,7 +206,6 @@ button:not(.primary,.danger):hover:enabled { color:var(--accent); background:var
 .quick strong { margin-right:auto }
 .quick #command-result:empty { display:none }
 #command-result { font-size:13px; max-width:280px }
-#hex { overflow-wrap:anywhere }
 #outputs input[type=number] { width:88px }
 @media(max-width:720px) {
   .quick { gap:5px; padding:6px }
@@ -545,3 +544,30 @@ body:has(#params.expanded:not([hidden])) { overflow:hidden }
 .port-found { display:block; max-width:230px; margin-top:4px; overflow:hidden; text-overflow:ellipsis; color:var(--accent) }
 #mi-ports th { position:static; padding-top:14px }
 #mi-ports tr.stale { color:var(--muted) }
+
+/* UART page: one gap everywhere, and room kept for what appears later */
+#uart:not([hidden]),#uart > .panel { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
+#uart > .panel { margin:0; padding:16px }
+#uart > .panel > * { margin:0 }
+#uart h2 { margin:0 auto 0 0 }
+#uart [hidden] { display:none }
+#uart-help,#uart-status { padding:10px 12px; border-radius:8px; min-height:44px }
+#uart-status { background:var(--tint) }
+#uart-ports { table-layout:fixed; min-width:900px }
+#uart-ports col { width:9.5% }
+#uart-ports col:nth-child(1) { width:16% }
+#uart-ports col:nth-child(2) { width:15% }
+#uart-ports col:last-child { width:204px }
+#uart-ports th { white-space:normal; vertical-align:bottom }
+#uart-ports td { overflow:hidden; text-overflow:ellipsis }
+#uart-ports td:nth-child(2) { white-space:normal }
+#uart-rows button { min-height:32px; padding:4px 10px }
+#uart-rows .swap { margin-left:8px }
+#uart-rows .swap[aria-pressed=true] { color:white; background:var(--action); border-color:var(--action) }
+#swap-line { min-height:40px }
+#swap-status { flex:1 1 220px; min-width:0 }
+.uart-progress[data-state=idle] { color:var(--muted) }
+#uart .uart-progress > div:last-child,#port-result { min-height:1.5em }
+#hex { display:block; padding:10px 12px; border-radius:8px; background:var(--tint); white-space:nowrap; overflow-x:auto; min-height:44px }
+#hex:empty::before { content:'Тут будуть перші 64 байти.'; color:var(--muted) }
+#probe-history { padding-left:24px }

@@ -60,7 +60,8 @@ const comPorts = (() => {
   }
 
   function fill(select, id) {
-    select.closest('label').hidden = !list;
+    // The header list belongs to USB only; render() decides about it.
+    select.closest('label').hidden = !list || select.id === 'com' && $('transport').value === 'UDP';
     if (!list) return;
     const signature = list.map(port => port.name + port.title).join('|');
     if (select.dataset.ports !== signature) {

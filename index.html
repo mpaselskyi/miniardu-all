@@ -26,6 +26,8 @@
   <script defer src="frames.js?v=all11"></script>
   <script defer src="hud.js?v=all11"></script>
   <script defer src="quick.js?v=all11"></script>
+  <script defer src="noswap.js?v=all11"></script>
+  <script defer src="swap.js?v=all11"></script>
   <script defer src="diagnostics.js?v=all11"></script>
   <script defer src="inspector.js?v=all11"></script>
   <link rel="stylesheet" href="guide.css?v=all11">
@@ -197,18 +199,20 @@
     </section>
     <section id="uart" hidden>
       <div class="panel">
-        <h2>UART контролера</h2>
-        <button id="read-uart" disabled>Зчитати конфігурацію SERIALn</button>
+        <div class="controls"><h2>UART контролера</h2>
+        <button id="read-uart" disabled>Зчитати конфігурацію SERIALn</button></div>
         <p id="uart-help" role="status" hidden></p>
         <p id="uart-status" class="muted" role="status">Тут буде поточна конфігурація портів.</p>
-        <div class="table-box"><table>
+        <div class="table-box"><table id="uart-ports">
+          <colgroup><col><col><col><col><col><col><col><col></colgroup>
           <thead><tr><th>Порт</th><th>Протокол</th><th>Бод</th><th>RX / TX, кбіт/с</th><th>RX, кБ/с</th><th>TX, кБ/с</th><th>Втрачено RX, Б</th><th>Перевірка</th></tr></thead>
           <tbody id="uart-rows"></tbody>
         </table></div>
-        <div class="uart-progress" id="port-progress" hidden>
-          <div><strong id="port-stage"></strong><span id="port-percent"></span></div>
+        <div class="controls" id="swap-line"><span id="swap-status" role="status"></span><button id="swap-restart" hidden>Перезапустити</button></div>
+        <div class="uart-progress" id="port-progress" data-state="idle">
+          <div><strong id="port-stage">Перевірка порту</strong><span id="port-percent">0%</span></div>
           <progress id="port-bar" max="100" value="0" aria-label="Прогрес перевірки UART"></progress>
-          <div id="port-stats"></div>
+          <div id="port-stats">Натисни «Пробити» біля потрібного порту.</div>
         </div>
         <p class="muted" id="port-result" role="status">«Пробити» на кілька секунд забирає порт собі й називає протокол. Борт цих байтів у цей час не отримає.</p>
         <code id="hex"></code>
@@ -221,13 +225,13 @@
           <label>біт/с <select id="probe-baud"><option value="0">Автопошук</option><option>100000</option><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option selected>115200</option><option>230400</option><option>420000</option><option>460800</option><option>921600</option></select></label>
           <button id="probe">Послухати UART</button>
         </div>
-        <div class="uart-progress" id="probe-progress" hidden>
-          <div><strong id="probe-stage"></strong><span id="probe-percent"></span></div>
+        <div class="uart-progress" id="probe-progress" data-state="idle">
+          <div><strong id="probe-stage">Перевірка адаптера</strong><span id="probe-percent">0%</span></div>
           <progress id="probe-bar" max="100" value="0" aria-label="Прогрес перевірки UART"></progress>
-          <div id="probe-stats"></div>
+          <div id="probe-stats">Вибери швидкість і натисни «Послухати UART».</div>
         </div>
-        <ol id="probe-history"></ol>
         <p id="probe-status" class="muted" role="status">Розпізнає GPS UBX/NMEA, MAVLink, MSP, DisplayPort, CRSF, iBUS, SBUS і ESC BLHeli.</p>
+        <ol id="probe-history"></ol>
       </div>
     </section>
     <section id="inspector" hidden>
