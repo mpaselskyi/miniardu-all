@@ -1,9 +1,11 @@
 async function loadApj(file) {
+  if (/\.(hex|bin|dfu)$/i.test(file.name)) throw new Error('Тут потрібен файл .apj. Файли .hex, .bin і .dfu пишуть через режим DFU (кнопка BOOT), наприклад у Mission Planner.');
   if (file.size > 32 * 1024 * 1024) throw new Error('Завеликий файл .apj.');
   const apj = JSON.parse(await file.text());
   if (!['APJFWv1', 'PX4FWv1'].includes(apj.magic) || !Number.isInteger(apj.board_id) ||
       apj.board_id <= 0 || !apj.image) throw new Error('Некоректний файл .apj.');
-  if (apj.extf_image || apj.extf_image_size) throw new Error('Ця збірка потребує запису у зовнішню flash.');
+  // Every ArduPilot build carries extf_image, mostly an empty one. Only its size tells if it is used.
+  if (apj.extf_image_size > 0) throw new Error('Частина цієї прошивки пишеться в зовнішню flash. Mini Ardu цього ще не вміє, проший у Mission Planner.');
   const compressed = Uint8Array.from(atob(apj.image), byte => byte.charCodeAt(0));
   const reader = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
   const chunks = [];
@@ -36,67 +38,169 @@ function flashCrc(image, flashSize) {
   return crc >>> 0;
 }
 
-async function programApj(port, firmware, confirm, progress) {
-  await port.open({ baudRate: 115200, bufferSize: 16384 });
-  const reader = port.readable.getReader();
-  const writer = port.writable.getWriter();
-  const queue = [];
-  let lost = false;
-  const receiving = (async () => {
+// One open port that may hold the ArduPilot bootloader.
+class Bootloader {
+  queue = [];
+  lost = false;
+  wake = null;
+  beat = null;
+  ack = null;
+
+  static async open(port) {
+    await port.open({ baudRate: 115200, bufferSize: 16384 });
+    return new Bootloader(port);
+  }
+
+  constructor(port) {
+    this.port = port;
+    this.reader = port.readable.getReader();
+    this.writer = port.writable.getWriter();
+    this.writer.closed.catch(() => {});
+    this.receiving = this.receive();
+  }
+
+  async receive() {
+    const parser = new PacketReader();
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await this.reader.read();
         if (done) break;
-        for (const byte of value) queue.push(byte);
-        if (queue.length > 65536) break;
+        if (!this.info) for (const message of parser.push(value)) {
+          if (message.id === 0 && message.comp === 1 && message.payload[5] === 3) this.beat = message;
+          if (message.id === 77 && message.data.getUint16(0, true) === 246) this.ack = message;
+        }
+        for (const byte of value) this.queue.push(byte);
+        if (this.queue.length > 65536) this.queue.length = 0;
+        this.wake?.();
       }
-    } catch { /* Disconnect is reported by the next bootloader exchange. */ }
-    finally { lost = true; }
-  })();
-  async function exchange(command, bytes = 0, timeout = 2000) {
-    await writer.write(Uint8Array.from([...command, 0x20]));
+    } catch { /* The next exchange reports the lost port. */ }
+    this.lost = true;
+    this.wake?.();
+  }
+
+  async exchange(command, bytes = 0, timeout = 2000) {
     const until = performance.now() + timeout;
-    while (queue.length < bytes + 2 && !lost && performance.now() < until) await sleep(10);
-    if (queue.length < bytes + 2) throw new Error('Bootloader не відповів. Перевір, що вибрано його COM-порт.');
-    const response = Uint8Array.from(queue.splice(0, bytes + 2));
+    await this.writer.write(Uint8Array.from([...command, 0x20]));
+    while (this.queue.length < bytes + 2 && !this.lost && performance.now() < until)
+      await Promise.race([new Promise(resolve => { this.wake = resolve; }), sleep(Math.min(100, until - performance.now()))]);
+    if (this.queue.length < bytes + 2) throw new Error(this.lost ? 'Зв’язок із платою обірвався.' : 'Bootloader не відповів.');
+    const response = Uint8Array.from(this.queue.splice(0, bytes + 2));
     if (response[bytes] !== 0x12 || response[bytes + 1] !== 0x10) throw new Error('Bootloader відхилив запит.');
     return bytes === 4 ? new DataView(response.buffer).getUint32(0, true) : undefined;
   }
-  try {
-    progress(0, 'Шукаю bootloader…');
-    let synced = false;
-    for (let attempt = 0; attempt < 4 && !synced && !lost; attempt++) {
-      queue.length = 0;
-      try { await exchange([0x21], 0, 350); synced = true; }
-      catch { /* A USB bootloader may still be starting. */ }
+
+  // Null when something else is on this port.
+  async identify(attempts = 2) {
+    for (let attempt = 0; attempt < attempts && !this.lost; attempt++) {
+      this.queue.length = 0;
+      try {
+        await this.exchange([0x21], 0, 300);
+        const revision = await this.exchange([0x22, 1], 4, 500);
+        const board = await this.exchange([0x22, 2], 4, 500);
+        const size = await this.exchange([0x22, 4], 4, 500);
+        if (revision < 2 || revision > 20 || !board || !size) continue;
+        return this.info = { revision, board, size };
+      } catch { /* A USB bootloader may still be starting, or this is not one. */ }
     }
-    if (!synced) throw new Error('Bootloader не знайдено. Повтори після переходу плати в bootloader.');
-    const revision = await exchange([0x22, 1], 4);
+    return null;
+  }
+
+  // Leave the bootloader and start the firmware.
+  async boot() { await this.writer.write(Uint8Array.of(0x30, 0x20)).catch(() => {}); }
+
+  async close() {
+    await this.reader.cancel().catch(() => {});
+    await this.receiving;
+    this.reader.releaseLock();
+    this.writer.releaseLock();
+    await this.port.close().catch(() => {});
+  }
+}
+
+const portName = port => port.name || 'вибраний порт';
+
+// Ask a running ArduPilot to restart into its bootloader. Returns the bootloader if it is already there.
+async function leaveArduPilot(port, progress) {
+  progress(0, 'Перевіряю ' + portName(port) + '…');
+  const loader = await Bootloader.open(port);
+  let ready = false;
+  try {
+    if (await loader.identify()) { ready = true; return loader; }
+    for (const until = performance.now() + 2500; !loader.beat && !loader.lost && performance.now() < until;) await sleep(50);
+    if (!loader.beat) {
+      progress(0, 'ArduPilot не відповідає на ' + portName(port) + '. Перевір вибраний порт або вийми і встав USB-кабель.');
+      return null;
+    }
+    if (loader.beat.payload[6] & 128) throw new Error('Борт озброєний. Спочатку роззброй його.');
+    progress(0, 'Переводжу плату в bootloader…');
+    await loader.writer.write(frame(76, command(loader.beat, 246, [3]), 0, loader.beat.v2));
+    for (const until = performance.now() + 1500; !loader.ack && !loader.lost && performance.now() < until;) await sleep(30);
+    if (loader.ack?.payload[2]) throw new Error('Борт відмовився переходити в bootloader. MAV_RESULT ' + loader.ack.payload[2] + '.');
+    progress(0, 'Шукаю bootloader…');
+    return null;
+  } finally { if (!ready) await loader.close(); }
+}
+
+// Try every port again and again, as Mission Planner does: the board may come back on another one.
+async function findBootloader(first, wantedBoard, progress, needPort) {
+  const start = performance.now(), limit = 60000;
+  let other = '';
+  while (performance.now() - start < limit) {
+    for (const port of await comPorts.candidates(first)) {
+      let loader;
+      try { loader = await Bootloader.open(port); } catch { continue; }
+      const info = await loader.identify().catch(() => null);
+      if (info && (!wantedBoard || info.board === wantedBoard)) return loader;
+      if (info && comPorts.same(port, first)) return loader;
+      if (info) other = ' Є bootloader іншої плати, ID ' + info.board + '.';
+      await loader.close();
+    }
+    const left = Math.ceil((limit - (performance.now() - start)) / 1000);
+    if (performance.now() - start > 6000) {
+      needPort(true);
+      progress(0, 'Bootloader ще не видно. Перевір порт або вийми USB-кабель і встав знову. Шукаю ще ' + left + ' с.' + other);
+    }
+    await sleep(250);
+  }
+  throw new Error('Bootloader не знайдено. Якщо на платі ніколи не було ArduPilot, спершу запиши файл with_bl.hex через DFU.' + other);
+}
+
+async function reachBootloader(port, wantedBoard, progress, needPort) {
+  return await leaveArduPilot(port, progress) || await findBootloader(port, wantedBoard, progress, needPort);
+}
+
+async function programApj(port, firmware, confirm, progress, needPort) {
+  const loader = await reachBootloader(port, firmware.board, progress, needPort);
+  needPort(false);
+  let erased = false;
+  try {
+    const { revision, board, size } = loader.info;
     if (revision < 3 || revision > 5) throw new Error(`Версія протоколу bootloader ${revision} не підтримується.`);
-    const board = await exchange([0x22, 2], 4);
-    const size = await exchange([0x22, 4], 4);
-    if (board !== firmware.board) throw new Error(`ID плати ${board}, ID у прошивці ${firmware.board}. Стирання не починалось.`);
+    if (board !== firmware.board) throw new Error(`Файл не для цієї плати: ID плати ${board}, ID у файлі ${firmware.board}. Нічого не стерто.`);
     if (size < firmware.image.length || size > 16 * 1024 * 1024 || size % 4) throw new Error('Прошивка не вміщується або bootloader повернув некоректний розмір flash.');
-    if (!confirm(board)) return false;
-    progress(0, 'Стираю область прошивки…');
-    await exchange([0x23], 0, 25000);
+    if (!confirm(board, portName(loader.port))) {
+      progress(0, 'Запис скасовано. Плата повертається до старої прошивки.');
+      return false;
+    }
+    progress(0, 'Стираю стару прошивку, до 25 с…');
+    erased = true;
+    await loader.exchange([0x23], 0, 25000);
     for (let offset = 0; offset < firmware.image.length; offset += 252) {
       const part = firmware.image.subarray(offset, offset + 252);
-      await exchange([0x27, part.length, ...part]);
-      if (offset % (252 * 16) === 0) progress(95 * offset / firmware.image.length, 'Записую прошивку…');
+      await loader.exchange([0x27, part.length, ...part]);
+      if (offset % (252 * 16) === 0) progress(95 * offset / firmware.image.length, 'Записую ' + Math.floor(100 * offset / firmware.image.length) + ' %. Не виймай кабель.');
     }
     progress(96, 'Перевіряю CRC…');
-    if (await exchange([0x29], 4, 7000) !== flashCrc(firmware.image, size)) {
-      throw new Error('CRC не збігся. Bootloader залишено активним для повторного запису.');
-    }
-    await writer.write(Uint8Array.of(0x30, 0x20)).catch(() => {});
-    progress(100, 'Записано. CRC збігся. Підключись до ArduPilot після перезавантаження.');
+    if (await loader.exchange([0x29], 4, 7000) !== flashCrc(firmware.image, size)) throw new Error('CRC не збігся.');
+    erased = false;
+    progress(100, 'Записано, CRC збігся. Плата запускається, тепер можна підключатися.');
     return true;
+  } catch (error) {
+    if (erased) error.message += ' Плата лишилася в bootloader. Натисни «Прошити» ще раз.';
+    throw error;
   } finally {
-    await reader.cancel().catch(() => {});
-    await receiving;
-    reader.releaseLock();
-    writer.releaseLock();
-    await port.close().catch(() => {});
+    // Never leave a board with working firmware waiting in the bootloader.
+    if (!erased) await loader.boot();
+    await loader.close();
   }
 }

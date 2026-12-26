@@ -21,25 +21,37 @@
   const go = name => () => document.querySelector('nav [data-page="'+name+'"]').click();
   const states = {ok:'Є дані',warn:'Увага',none:'Немає даних'};
   const rows = new Map(), checked = new Set(), travel = new Map();
-  let board = null, params = null;
+  const seen = new Map();
+  let board = null, params = null, whole = false, lastOutputs = [];
 
   // What the board is configured to use. A device that is switched off is never shown,
   // a device that is switched on but silent is a problem.
   const value = name => params?.get(name)?.value;
+  // While the parameters are loading, a row waits only for those it depends on.
+  const outputs = Array.from({length:16},(_,i) => 'SERVO'+(i+1)+'_FUNCTION');
+  const needs = {
+    gps:['EK3_ENABLE','EK3_SRC1_POSXY','EK3_SRC1_VELXY','EK3_SRC1_POSZ','EK3_SRC1_VELZ','EK3_SRC1_YAW','EK3_SRC3_YAW'],
+    compass:['COMPASS_ENABLE','COMPASS_USE','EK3_SRC1_YAW','EK3_SRC3_YAW'],
+    radio:['RC_PROTOCOLS'],
+    motors:['FRAME_CLASS','FRAME_TYPE',...outputs],
+  };
+  const known = names => whole || names.every(name => params.has(name));
+  window.diagnosticParams = ['GPS1_TYPE','GPS2_TYPE',...new Set(Object.values(needs).flat()),'BATT_MONITOR','FLOW_TYPE',
+    'RNGFND1_TYPE','RNGFND2_TYPE','SERVO_BLH_BDMASK','EK3_SRC2_POSXY','EK3_SRC2_YAW'];
   function inUse() {
     const sources = suffix => [1,2,3].map(set => value('EK3_SRC'+set+'_'+suffix)).filter(v => v !== undefined);
     const ekf3 = value('EK3_ENABLE') !== 0 && sources('POSXY').length > 0;
     const from = (code,...names) => names.some(name => sources(name).includes(code));
     const compass = value('COMPASS_ENABLE') !== 0 && ['','2','3'].some(n => value('COMPASS_USE'+n) > 0);
     return {
-      gps:[['1','GPS1_TYPE','GPS_TYPE'],['2','GPS2_TYPE','GPS_TYPE2']]
+      gps:!known(needs.gps) ? [] : [['1','GPS1_TYPE','GPS_TYPE'],['2','GPS2_TYPE','GPS_TYPE2']]
         .filter(([,name,old]) => (value(name) ?? value(old)) > 0).map(([n]) => Number(n)),
       gpsNeeded:!ekf3 || from(3,'POSXY','VELXY','POSZ','VELZ') || from(2,'YAW') || from(3,'YAW'),
-      compass:compass && (!ekf3 || from(1,'YAW') || from(3,'YAW')),
+      compass:known(needs.compass) && compass && (!ekf3 || from(1,'YAW') || from(3,'YAW')),
       flow:value('FLOW_TYPE') > 0,
       ranges:[...'123456789A'].map((n,i) => [i,value('RNGFND'+n+'_TYPE')]).filter(([,type]) => type > 0).map(([i]) => i),
       battery:['','2','3','4','5','6','7','8','9'].some(n => value('BATT'+n+'_MONITOR') > 0),
-      radio:value('RC_PROTOCOLS') !== 0,
+      radio:known(needs.radio) && value('RC_PROTOCOLS') !== 0,
       escTelemetry:value('SERVO_BLH_BDMASK') > 0 ||
         [...params.values()].some(p => /^SERIAL\d+_PROTOCOL$/.test(p.name) && p.value === 16),
     };
@@ -58,8 +70,13 @@
     const packet = id => online ? fresh(live.get(id)) : null;
     const armed = online && Boolean(link.board.payload[6] & 128);
     const busy = Boolean(operation || opening);
-    const add = (key,title,state,value,facts,hint,action) =>
+    const add = (key,title,state,value,facts,hint,action) => {
+      // Give a new row time to hear its device before calling it a problem.
+      if (!seen.has(key)) seen.set(key,performance.now());
+      if (state === 'warn' && /^Немає (даних|напруги|вимірів|сигналу)$/.test(value) && performance.now()-seen.get(key) < 4000)
+        [state,value,hint] = ['none','Чекаю дані…',''];
       list.push({key,title,state,value,facts:facts.filter(Boolean),hint,action});
+    };
     const fact = (name,value,bad=false) => ({name,value,bad});
 
     add('link','Зв’язок',online ? 'ok' : 'warn',online ? 'SYS '+link.board.sys+' · '+$('transport').value : 'Зв’язок втрачено',[
@@ -175,24 +192,30 @@
       !channels.length ? 'Увімкни пульт і перевір зв’язок із приймачем.' : 'Порухай кожен стік і перемикач.'+(channels.length ? ' Відреагували: '+moved+' із '+channels.length+'.' : '')+
       (rc && rc.payload[41] !== 255 ? ' RSSI '+rc.payload[41]+'/254.' : ''),{text:'Канали RC',run:go('telemetry')});
 
-    const motors = servoFunctions().filter(p => motorNumber(p.value));
-    const escs = online ? [...esc.values()].filter(e => performance.now()-e.time < 3500).sort((a,b) => a.values[0]-b.values[0]) : [];
-    const needed = motorSteps().filter(s => s.motor).map(s => s.motor);
-    const lost = needed.filter(n => !motors.some(p => motorNumber(p.value) === n));
-    const silent = use.escTelemetry && !escs.length;
-    add('motors','Мотори',lost.length || silent || !motors.length ? 'warn' : 'ok',motors.length ? 'Моторів: '+motors.length : 'Не призначено',[
-      lost.length && fact('','Без виходу: '+lost.map(n => 'мотор '+n).join(', '),true),
-      silent && fact('','Телеметрію ESC увімкнено, але даних немає',true),
-      ...escs.map(({values:[id,v,a,rpm,temp]}) => fact('ESC '+id,rpm+' об/хв · '+v+' В · '+a+' А · '+temp+' °C'))],
-      silent ? 'Під’єднай акумулятор: від USB регулятори не працюють.' : 'Зніми пропелери й прокрути мотори по одному.',
-      {text:'Тест моторів',run:go('motors')});
+    // On a repeated reading the outputs are briefly unknown: keep the rows as they were.
+    const ready = paramsComplete || needs.motors.every(name => configured.has(name));
+    if (!ready) list.push(...lastOutputs);
+    else {
+      const motors = servoFunctions().filter(p => motorNumber(p.value));
+      const escs = online ? [...esc.values()].filter(e => performance.now()-e.time < 3500).sort((a,b) => a.values[0]-b.values[0]) : [];
+      const needed = motorSteps().filter(s => s.motor).map(s => s.motor);
+      const lost = needed.filter(n => !motors.some(p => motorNumber(p.value) === n));
+      const silent = use.escTelemetry && !escs.length;
+      add('motors','Мотори',lost.length || silent || !motors.length ? 'warn' : 'ok',motors.length ? 'Моторів: '+motors.length : 'Не призначено',[
+        lost.length && fact('','Без виходу: '+lost.map(n => 'мотор '+n).join(', '),true),
+        silent && fact('','Телеметрію ESC увімкнено, але даних немає',true),
+        ...escs.map(({values:[id,v,a,rpm,temp]}) => fact('ESC '+id,rpm+' об/хв · '+v+' В · '+a+' А · '+temp+' °C'))],
+        silent ? 'Під’єднай акумулятор: від USB регулятори не працюють.' : 'Зніми пропелери й прокрути мотори по одному.',
+        {text:'Тест моторів',run:go('motors')});
 
-    const servos = servoFunctions().filter(p => p.value > 0 && !motorNumber(p.value));
-    const output = packet(36)?.data;
-    if (servos.length) add('servos','Серви','ok','Виходів: '+servos.length,servos.map(p => {
-      const n = parseInt(p.name.slice(5)), pwm = output && n <= 8 ? output.getUint16(2+2*n,true) : 0;
-      return fact('SERVO'+n,describedValue(p.name,p.value)+(pwm ? ' · '+pwm+' мкс' : ''));
-    }),'Прожени кожну серву: Мін, Центр, Макс.',{text:'Тест серв',run:go('servos')});
+      const servos = servoFunctions().filter(p => p.value > 0 && !motorNumber(p.value));
+      const output = packet(36)?.data;
+      if (servos.length) add('servos','Серви','ok','Виходів: '+servos.length,servos.map(p => {
+        const n = parseInt(p.name.slice(5)), pwm = output && n <= 8 ? output.getUint16(2+2*n,true) : 0;
+        return fact('SERVO'+n,describedValue(p.name,p.value)+(pwm ? ' · '+pwm+' мкс' : ''));
+      }),'Прожени кожну серву: Мін, Центр, Макс.',{text:'Тест серв',run:go('servos')});
+      lastOutputs = list.filter(item => item.key === 'motors' || item.key === 'servos');
+    }
 
     // Other subsystems the board itself reports as enabled and broken.
     for (const [key,title,bit] of [['ahrs','Оцінка положення',0x200000],['logging','Запис логів',0x1000000],['proximity','Датчики перешкод',0x4000000]])
@@ -239,8 +262,8 @@
     return 'Перевірено '+list.filter(i => checked.has(i.key)).length+' із '+list.length+(warn ? ' · Увага: '+warn : '');
   }
   function paint() {
-    if (board !== link) { board = link; checked.clear(); travel.clear(); params = null; }
-    if (paramsComplete) params = configured;
+    if (board !== link) { board = link; checked.clear(); travel.clear(); seen.clear(); params = null; whole = false; lastOutputs = []; }
+    if (paramsComplete || !whole && configured.size) { params = configured; whole = paramsComplete; }
     if (page !== 'diagnostics') return;
     const ready = Boolean(link?.board);
     $('diag-empty').hidden = ready;

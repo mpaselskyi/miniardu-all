@@ -256,8 +256,10 @@ function render() {
   $('udp-options').hidden = !udp;
   $('udp-port').disabled = Boolean(link) || disabled;
   document.querySelector('.baud').hidden = udp;
+  $('com-options').hidden = udp || !comPorts.listed;
+  $('com').disabled = Boolean(link) || disabled;
   $('connect').textContent = link ? 'Відключити' : 'Підключити ' + $('transport').value;
-  $('connect').disabled = disabled || (!udp && !supported);
+  $('connect').disabled = disabled || (!udp && !comPorts.usable);
   renderBoards();
   $('refresh-data').disabled = !online || disabled || Boolean(loadingParams);
   set('refresh-data',loadingParams ? 'Зчитую дані…' : '↻ Оновити дані');
@@ -266,10 +268,12 @@ function render() {
   $('file').disabled=operation==='batch';
   $('save-params').disabled = !paramsComplete || disabled;
   $('read-uart').disabled = !online || disabled || Boolean(loadingParams);
-  $('reboot').disabled = udp || !online || armed || disabled;
-  $('flash').disabled = !firmware || Boolean(link) || disabled || !supported;
-  motorOptions(!online || armed || !isCopter(link?.board?.payload[4]) || disabled ||
-    !$('props').checked || performance.now() < motorUntil);
+  $('reboot').disabled = udp || armed || disabled || !comPorts.usable;
+  $('flash').disabled = !firmware || udp || armed || disabled || !comPorts.usable;
+  const why = motorBlocked();
+  motorOptions(Boolean(why));
+  set('motor-why', why);
+  $('motor-why').hidden = !why;
 
   const status = online ? fresh(live.get(1)) : null;
   const sensors = bit => {
@@ -586,7 +590,7 @@ $('connect').onclick = async () => {
       }
       port = await openUdp($('udp-port').value);
     } else {
-      port = await navigator.serial.requestPort();
+      port = await comPorts.choose();
       await port.open({ baudRate: +$('baud').value, bufferSize: 65536 });
     }
     window.mavInspector?.clear();
@@ -629,7 +633,13 @@ async function run(label, action, statusId = 'notice') {
 function groupOf(name) { return groups.findIndex(([label, match], index) => index > 0 && match.test(name)); }
 function valueText(value) {
   if (value === undefined) return '—';
-  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(8)));
+  if (Number.isInteger(value)) return String(value);
+  // The shortest number that gives the same float on the board: 0.135, not 0.13500001.
+  for (let digits = 6; digits < 9; digits++) {
+    const short = Number(value.toPrecision(digits));
+    if (Math.fround(short) === Math.fround(value)) return String(short);
+  }
+  return String(Number(value.toPrecision(9)));
 }
 
 const favoriteKey = 'miniardu.favorites';
@@ -695,6 +705,11 @@ function describeParameter(name,pane) {
     value.textContent = 'На борту · ' + describedValue(name,current);
     pane.append(value);
   }
+  if (defaultValue(name) !== undefined) {
+    const value = document.createElement('p');
+    value.textContent = 'Типове · ' + describedValue(name,defaultValue(name));
+    pane.append(value);
+  }
   if (!info) return;
   if (info.bits) {
     const preview = document.createElement('button');
@@ -732,6 +747,7 @@ $('catalog-list').onchange = describeCatalogItem;
 $('catalog-query').oninput = $('catalog-masks').onchange = filterCatalog;
 
 function drawParams() {
+  if (page === 'params' && paramsComplete && defaultsOf !== configured && link?.online) void loadDefaults();
   updateFavorites();
   const onlyFavorites = $('favorites').getAttribute('aria-pressed') === 'true';
   const masks = $('only-masks').checked;
@@ -766,26 +782,22 @@ function drawParams() {
     : reference ? `У файлі ${reference.size} параметрів. Зчитай дані з борта.` : 'Зчитай борт або вибери файл параметрів.');
 }
 
-function chooseValue(name,current) {
-  if (paramInfo(name)?.bits) return openMask(name,current);
-  const values = paramInfo(name)?.values;
-  if (!values) return prompt('Нове значення для ' + name,valueText(current));
-  const dialog = $('enum-editor'), picker = $('enum-options');
-  set('enum-name',name);
-  picker.replaceChildren();
-  const codes = new Set([current,...Object.keys(values).map(Number).filter(Number.isFinite)]);
-  for (const n of [...codes].sort((a,b) => a-b)) picker.add(new Option(describedValue(name,n),n));
-  picker.add(new Option('Ввести інше число…','custom'));
-  picker.value = current;
-  dialog.returnValue = '';
-  dialog.showModal();
-  return new Promise(resolve => {
-    dialog.onclose = () => resolve(dialog.returnValue !== 'save' ? null :
-      picker.value === 'custom' ? prompt('Нове значення для ' + name,valueText(current)) : picker.value);
-  });
+// Default values belong to one reading of the board; undefined means unknown.
+let defaults = null, defaultsOf = null;
+async function loadDefaults() {
+  const params = configured, source = link;
+  defaultsOf = params;
+  defaults = null;
+  let result = null;
+  try { result = await source.defaults(); } catch { /* An older firmware or a lost link: the column stays empty. */ }
+  if (defaultsOf !== params || configured !== params) return;
+  defaults = result;
+  drawParams();
 }
+function defaultValue(name) { return defaultsOf === configured ? defaults?.get(name) : undefined; }
 
-async function editParam(name, fromFile = false) {
+// typed: the text from the table; without it a mask opens its editor.
+async function editParam(name, fromFile = false, typed) {
   if (paramProtection.locked(name)) return set('diff-status',name+' · лише читання.');
   if (operation) return;
   if (!link?.online || (link.board.payload[6] & 128)) {
@@ -796,7 +808,7 @@ async function editParam(name, fromFile = false) {
   $('catalog').open=false;
   const param = configured.get(name);
   if (fromFile && (!reference?.has(name) || !confirm(name + ' · ' + describedValue(name,param.value) + ' → ' + describedValue(name,reference.get(name)) + '. Записати на борт?'))) return;
-  const text = fromFile ? String(reference.get(name)) : await chooseValue(name,param.value);
+  const text = fromFile ? String(reference.get(name)) : typed?.replace(',','.') ?? await openMask(name,param.value);
   if (configured.get(name) !== param || !link?.online || (link.board.payload[6] & 128)) return;
   if (text === null) return;
   const value = Math.fround(Number(text.trim()));
@@ -813,12 +825,15 @@ async function editParam(name, fromFile = false) {
     return;
   }
   if (/^SERVO\d+_FUNCTION$/.test(name) && motorNumber(value) &&
-      value !== param.value && servoFunctions().some(p => p.value === value))
+      value !== param.value && servoFunctions().some(p => p.value === value)) {
+    paramTable.forget(name);
     return swapOutput(motorNumber(value),name,'diff-status');
+  }
   await run('write-param', async () => {
     if (!link?.online || (link.board.payload[6] & 128)) throw new Error('Запис скасовано. Борт має бути роззброєний.');
     param.value = await link.setParam(param, value);
     if (/^SERVO\d+_FUNCTION$/.test(name)) window.channelView.syncFunctions([name]);
+    paramTable.forget(name);
     drawParams();
     set('diff-status', $('diff-status').textContent + ' · ' + (param.value === value ? `${name} = ${valueText(param.value)} · підтверджено бортом`
       : `${name} · борт повернув ${valueText(param.value)} замість ${valueText(value)}`));
@@ -827,7 +842,8 @@ async function editParam(name, fromFile = false) {
 
 function priorityNames() {
   const names = ['FRAME_CLASS','FRAME_TYPE'];
-  if (page === 'telemetry') {
+  if (page === 'diagnostics') names.push(...window.diagnosticParams);
+  else if (page === 'telemetry') {
     names.push('RCMAP_ROLL','RCMAP_PITCH','RCMAP_THROTTLE','RCMAP_YAW','FLTMODE_CH');
     for (let n=1;n<=16;n++) names.push('RC'+n+'_OPTION','SERVO'+n+'_FUNCTION');
     for (let n=1;n<=6;n++) names.push('FLTMODE'+n);
@@ -863,8 +879,8 @@ async function prioritize(job) {
 
 async function readParams() {
   if (!link?.online || loadingParams || operation) return;
-  if (document.querySelector('#outputs tr.selected, #modes .changed') &&
-      !confirm('Повторне зчитування скине незаписані зміни серв або режимів. Продовжити?')) return;
+  if ((document.querySelector('#outputs tr.selected, #modes .changed') || paramTable.dirty()) &&
+      !confirm('Повторне зчитування скине незаписані зміни. Продовжити?')) return;
   const job = {connection:link, asked:new Set(), revision:0};
   loadingParams = job;
   paramsComplete = false;
@@ -889,7 +905,8 @@ async function readParams() {
         $('param-progress').value = count;
       }
       set('param-count','Параметри у фоні · ' + count + ' / ' + (total || '?'));
-      if (page === 'params' && performance.now()-lastDraw > 750) {
+      // Redrawing would close an open list.
+      if (page === 'params' && performance.now()-lastDraw > 750 && document.activeElement?.tagName !== 'SELECT') {
         lastDraw = performance.now();
         drawParams();
       }
@@ -961,6 +978,33 @@ $('save-params').onclick = () => {
 };
 
 $('props').onchange = render;
+// Why the test buttons are off, or an empty string.
+function motorBlocked() {
+  if (!link?.online) return 'Підключи борт.';
+  if (performance.now() < motorUntil) return 'Триває тест мотора.';
+  if (!isCopter(link.board.payload[4])) return 'Це не коптер.';
+  if (link.board.payload[6] & 128) return 'Борт озброєний. Роззброй його.';
+  if (operation || opening) return 'Дочекайся завершення попередньої дії.';
+  if (!$('props').checked) return 'Зніми пропелери й постав галочку «Пропелери знято». Тоді кнопки ввімкнуться.';
+  return '';
+}
+// Follow the output during the test, to tell a silent ESC from a missing signal.
+async function watchOutput(motor, until) {
+  const step = motorSteps().find(item => item.seq === motor);
+  const pin = step?.motor && servoFunctions().find(p => motorNumber(p.value) === step.motor);
+  const number = pin ? parseInt(pin.name.slice(5)) : 0, watched = link;
+  if (!number || number > 8) return;
+  let low = 65535, high = 0;
+  while (performance.now() < until && link === watched) {
+    const pwm = fresh(live.get(36))?.data.getUint16(2 + 2 * number, true);
+    if (pwm) { low = Math.min(low, pwm); high = Math.max(high, pwm); }
+    await sleep(80);
+  }
+  if (link !== watched || !high) return;
+  set('motor-status', high - low > 10
+    ? step.name + ' · SERVO' + number + ' отримав ' + high + ' мкс. Якщо мотор стояв, перевір акумулятор і регулятор або додай газу.'
+    : 'Борт прийняв тест, але сигнал на SERVO' + number + ' не змінився (' + high + ' мкс).');
+}
 function runMotor(motor,sequential) { return run('motor', async () => {
   const steps = motorSteps().length;
   const count = sequential ? steps : 1;
@@ -971,12 +1015,20 @@ function runMotor(motor,sequential) { return run('motor', async () => {
   if (!Number.isInteger(power) || power < 1 || power > 15 || duration < 0.5 || duration > 3 ||
       !Number.isInteger(motor) || motor < 1 || motor > 12) throw new Error('Перевір номер мотора, газ і тривалість.');
   motorUntil = performance.now() + duration * 1000 * (count * 1.5 - 0.5) + 1800;
+  const asked = performance.now();
   set('motor-status', 'Очікую підтвердження від борта…');
   try {
     const ack = await link.cmd(209, [motor, 0, power, duration, count, 1]);
     if (ack.payload[2] !== 0) motorUntil = 0;
-    set('motor-status', ack.payload[2] === 0 ? 'Борт прийняв тест. Перевір обертання й телеметрію ESC.'
-      : `Тест відхилено. MAV_RESULT ${ack.payload[2]}. Переглянь повідомлення борта.`);
+    if (ack.payload[2] === 0) {
+      set('motor-status', 'Борт прийняв тест. Перевір обертання й телеметрію ESC.');
+      if (!sequential) void watchOutput(motor, asked + duration * 1000 + 700);
+    } else {
+      // The board explains the refusal in a text message that may come a little later.
+      await sleep(600);
+      const reasons = log.filter(item => item.time > asked && item.severity <= 4).map(item => item.text);
+      set('motor-status', 'Борт відхилив тест: ' + (reasons.join('; ') || 'MAV_RESULT ' + ack.payload[2]) + '.');
+    }
   } catch {
     set('motor-status', 'Підтвердження не прийшло. Дочекайся завершення заданого часу тесту.');
   }
@@ -988,13 +1040,12 @@ const requestPrearm = () => run('prearm', async () => {
     : `Запит PreArm відхилено. MAV_RESULT ${result.payload[2]}.`);
 });
 
-$('probe').disabled = !supported;
 $('probe').onclick = async () => {
   $('probe').disabled = true;
   const picker = $('probe-baud');
   picker.disabled = true;
   try {
-    const port = await navigator.serial.requestPort();
+    const port = await comPorts.choose('probe-com');
     if (port === link?.port) throw new Error('Вибери окремий USB–UART адаптер.');
     const speeds = +picker.value ? [+picker.value] : [115200,57600,38400,9600,19200,230400,420000,460800,921600,100000];
     const history=$('probe-history');
@@ -1065,12 +1116,13 @@ $('probe').onclick = async () => {
     }
   } finally {
     picker.disabled = false;
-    $('probe').disabled = !supported;
+    $('probe').disabled = false;
   }
 };
 
 $('apj').onchange = async () => {
   firmware = null;
+  $('flash-status').dataset.state = '';
   $('flash-progress').value = 0;
   render();
   try {
@@ -1078,22 +1130,35 @@ $('apj').onchange = async () => {
     firmware = file ? await loadApj(file) : null;
     set('flash-status', firmware ? `${firmware.name} · Board ID ${firmware.board} · ${numeric.format(firmware.image.length / 1000)} кБ`
       : 'Очікую файл .apj.');
-  } catch (error) { set('flash-status', error.message); }
+  } catch (error) { set('flash-status', error.message); $('flash-status').dataset.state = 'warn'; }
   render();
 };
-$('reboot').onclick = () => run('reboot', async () => {
-  if (!link?.online || link.board.payload[6] & 128) throw new Error('Спочатку роззброй борт.');
-  await link.send(76, command(link.board, 246, [3]));
-  await sleep(450);
-  if (link) await disconnect();
-  set('flash-status', 'Запит переходу надіслано. Вибери COM-порт bootloader для прошивки.');
-}, 'flash-status');
-$('flash').onclick = () => run('flash', async () => {
-  if (link || !firmware) throw new Error('Відключи MAVLink і вибери файл .apj.');
-  const port = await navigator.serial.requestPort();
-  await programApj(port, firmware, id => confirm(`Записати ${firmware.name} на плату Board ID ${id}?`),
-    (progress, text) => { $('flash-progress').value = progress; set('flash-status', text); });
-}, 'flash-status');
+const flashProgress = (value, text) => { $('flash-progress').value = value; set('flash-status', text); };
+const needPort = shown => { $('flash-pick').hidden = !shown || comPorts.listed; };
+// The board in use, or the one the user chooses now.
+async function takePort() {
+  if (!link) return comPorts.choose();
+  const port = link.port;
+  await disconnect();
+  return port;
+}
+function runFlash(label, action) {
+  return run(label, async () => {
+    $('flash-status').dataset.state = '';
+    try { await action(await takePort()); }
+    catch (error) { if (error.name !== 'NotFoundError') $('flash-status').dataset.state = 'warn'; throw error; }
+    finally { needPort(false); }
+  }, 'flash-status');
+}
+$('reboot').onclick = () => runFlash('reboot', async port => {
+  const loader = await reachBootloader(port, 0, flashProgress, needPort);
+  await loader.close();
+  flashProgress(0, 'Плата в bootloader: ' + portName(loader.port) + ', Board ID ' + loader.info.board + '. Щоб повернути її в роботу, вийми і встав USB.');
+});
+$('flash').onclick = () => runFlash('flash', port => programApj(port, firmware,
+  (id, name) => confirm(`Записати ${firmware.name}?\n${name}, Board ID ${id}`), flashProgress, needPort));
+// The browser lets the page see a new port only after the user allows it.
+$('flash-pick').onclick = () => comPorts.choose().catch(() => {});
 
 drawParams();
 render();
@@ -1104,4 +1169,4 @@ if (location.hostname === '127.0.0.1' && location.hash && location.search.starts
   $('transport').onchange();
 }
 setInterval(() => { render(); void pollUart(); }, 850);
-if (!supported) set('notice', 'Для USB-підключення відкрий цю сторінку в настільному Chrome або Edge з підтримкою Web Serial.');
+if (!supported && location.hostname !== '127.0.0.1') set('notice', 'Для USB-підключення відкрий цю сторінку в настільному Chrome або Edge з підтримкою Web Serial.');

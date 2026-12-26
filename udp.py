@@ -1,4 +1,4 @@
-"""Local Mini Ardu UI and UDP listener for one or several boards."""
+"""Local Mini Ardu UI, COM ports by name, and UDP listener for one or several boards."""
 import json
 import secrets
 import select
@@ -11,11 +11,18 @@ import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+try:
+    import serial
+    from serial.tools import list_ports
+except ImportError:  # The page falls back to the port picker of the browser.
+    serial = None
+
 ROOT = Path(__file__).parent
 PORT = 18766
 TOKEN = secrets.token_hex(24)
 lock = threading.Lock()
 active = None
+com = {}
 
 
 class Listener:
@@ -79,6 +86,81 @@ class Listener:
         return result
 
 
+class ComPort:
+    """An open COM port. It is released when the page stops reading it."""
+
+    def __init__(self, options):
+        known = {port.device for port in list_ports.comports()}
+        if options['name'] not in known:
+            raise OSError('no such port')
+        self.name = options['name']
+        self.key = secrets.token_hex(16)
+        self.reading = threading.Lock()
+        self.used = time.monotonic()
+        self.port = serial.Serial(
+            self.name, int(options['baudRate']), timeout=0.5, write_timeout=3,
+            parity=serial.PARITY_EVEN if options.get('parity') == 'even' else serial.PARITY_NONE,
+            stopbits=2 if options.get('stopBits') == 2 else 1)
+        if hasattr(self.port, 'set_buffer_size'):
+            self.port.set_buffer_size(rx_size=65536)
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        while self.port.is_open:
+            time.sleep(3)
+            if time.monotonic() - self.used > 15:
+                self.close()
+
+    def read(self):
+        self.used = time.monotonic()
+        with self.reading:
+            data = self.port.read(1)
+            return data + self.port.read(self.port.in_waiting) if data else data
+
+    def close(self):
+        com.pop(self.key, None)
+        try:
+            self.port.cancel_read()
+        except (AttributeError, OSError):
+            pass
+        with self.reading:
+            self.port.close()
+
+
+def com_request(path, body, key):
+    """Return the answer, or an HTTP error code."""
+    if path == '/ports':
+        if not serial:
+            return b'null'
+        ports = [{'name': p.device, 'title': (p.description or '').replace('(%s)' % p.device, '').strip(),
+                  'usb': p.vid is not None, 'serial': p.serial_number or ''} for p in list_ports.comports()]
+        ports.sort(key=lambda p: (not p['usb'], len(p['name']), p['name']))
+        return json.dumps(ports).encode()
+    if path == '/serial-open':
+        options = json.loads(body)
+        for port in list(com.values()):
+            if port.name == options['name']:
+                port.close()
+        try:
+            port = ComPort(options)
+        except OSError:
+            return 423
+        com[port.key] = port
+        return port.key.encode()
+    port = com.get(key)
+    if not port:
+        return 409
+    if path == '/serial-read':
+        return port.read()
+    if path == '/serial-write':
+        port.port.write(body)
+    elif path == '/serial-close':
+        port.close()
+    else:
+        return 400
+    return b''
+
+
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Host') != origin.split('//')[1]:
@@ -117,6 +199,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_error(400)
             body = self.rfile.read(length)
             response = b''
+            if self.path == '/ports' or self.path.startswith('/serial-'):
+                response = com_request(self.path, body, self.headers.get('X-Session'))
+                return self.send_error(response) if isinstance(response, int) else self.answer(response)
             with lock:
                 if self.path == '/open':
                     port = int(body)
@@ -145,8 +230,11 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_error(400)
             if self.path == '/read':
                 response = listener.receive()
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError, KeyError):
             return self.send_error(503)
+        self.answer(response)
+
+    def answer(self, response):
         self.send_response(200)
         self.send_header('Content-Length', str(len(response)))
         self.end_headers()

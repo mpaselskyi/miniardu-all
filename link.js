@@ -212,29 +212,64 @@ class BoardLink {
     return reply;
   }
 
-  async uart() {
-    const path = encode.encode('@SYS/uarts.txt\0');
-    const opened = await this.ftp(4, 0, 0, path.length, path);
-    const session = opened.payload[5];
-    const size = opened.data.getUint32(15, true);
-    try {
-      // ArduPilot's sysfs often reports a placeholder size. Read until EOF.
-      const bytes = new Uint8Array(16384);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const part = await this.ftp(5, session, offset, Math.min(239, bytes.length - offset));
-        if (!part) return uartStats(decode.decode(bytes.subarray(0, offset)));
-        const length = part.payload[7];
-        if (!length || length > 239 || length > bytes.length - offset) throw new Error('Некоректний блок статистики UART.');
-        bytes.set(part.payload.subarray(15, 15 + length), offset);
-        offset += length;
-        if (offset === size || length < 239) return uartStats(decode.decode(bytes.subarray(0, offset)));
+  // The board keeps one open file at a time, so readers wait for each other.
+  readFile(name, limit) {
+    const read = async () => {
+      const path = encode.encode(name + '\0');
+      const opened = await this.ftp(4, 0, 0, path.length, path);
+      const session = opened.payload[5];
+      const size = opened.data.getUint32(15, true);
+      try {
+        // ArduPilot's virtual files often report a placeholder size. Read until EOF.
+        const bytes = new Uint8Array(limit);
+        let offset = 0;
+        while (offset < limit) {
+          const part = await this.ftp(5, session, offset, Math.min(239, limit - offset));
+          if (!part) return bytes.subarray(0, offset);
+          const length = part.payload[7];
+          if (!length || length > 239 || length > limit - offset) throw new Error('Некоректний блок файлу ' + name + '.');
+          bytes.set(part.payload.subarray(15, 15 + length), offset);
+          offset += length;
+          if (offset === size || length < 239) return bytes.subarray(0, offset);
+        }
+        throw new Error('Неочікуваний розмір файлу ' + name + '.');
+      } finally {
+        await this.ftp(1, session, 0, 0).catch(() => {});
       }
-      throw new Error('Неочікуваний розмір статистики UART.');
-    } finally {
-      await this.ftp(1, session, 0, 0).catch(() => {});
-    }
+    };
+    const result = (this.reading || Promise.resolve()).then(read);
+    this.reading = result.catch(() => {});
+    return result;
   }
+
+  async uart() {
+    return uartStats(decode.decode(await this.readFile('@SYS/uarts.txt', 16384)));
+  }
+
+  // Default values of this firmware: name → value. Needs a board built with parameter defaults.
+  async defaults() {
+    return packedDefaults(await this.readFile('@PARAM/param.pck?withdefaults=1', 131072));
+  }
+}
+// ArduPilot's packed list: the board adds a default only where the value differs from it.
+function packedDefaults(bytes) {
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (bytes.length < 6 || data.getUint16(0, true) !== 0x671c) throw new Error('Прошивка не віддає типових значень.');
+  const readers = {1:[1,o => data.getInt8(o)], 2:[2,o => data.getInt16(o, true)], 3:[4,o => data.getInt32(o, true)], 4:[4,o => data.getFloat32(o, true)]};
+  const result = new Map();
+  let offset = 6, name = '';
+  while (offset < bytes.length) {
+    if (!bytes[offset]) { offset++; continue; }   // Padding before a block boundary.
+    const [size, read] = readers[bytes[offset] & 15] || [];
+    const other = bytes[offset] >> 4 & 1, common = bytes[offset+1] & 15, length = (bytes[offset+1] >> 4) + 1;
+    const value = offset + 2 + length;
+    if (!size || value + size * (1 + other) > bytes.length) throw new Error('Некоректний список типових значень.');
+    name = name.slice(0, common) + decode.decode(bytes.subarray(offset + 2, value));
+    result.set(name, read(value + size * other));
+    offset = value + size * (1 + other);
+  }
+  if (result.size !== data.getUint16(2, true)) throw new Error('Список типових значень неповний.');
+  return result;
 }
 async function openUdp(portNumber) {
   const headers = { 'X-Mini': location.hash.slice(1) };

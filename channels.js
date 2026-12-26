@@ -347,12 +347,16 @@ window.channelView = (() => {
     set('first-motors','SERVO1–'+count+' → Мотор 1–'+count);
     $('first-motors').disabled = !link?.online || Boolean(operation || opening || link.board.payload[6] & 128) ||
       !Array.from({length:count},(_,i) => i+1).every(n => rows.has(n));
+    let free = 0;
     for (const [number,item] of rows) {
       const entry = outputs.get(number);
       item.row.cells[2].textContent = link?.online && entry && performance.now()-entry.time < 3000 &&
         entry.value && entry.value !== 65535 ? entry.value : '—';
       const fn = configured.get('SERVO'+number+'_FUNCTION')?.value;
       item.row.dataset.kind = !fn ? 'off' : motorNumber(fn) ? 'motor' : 'servo';
+      if (!fn) free++;
+      // A row with unsaved edits stays in sight.
+      item.row.hidden = $('servo-used').checked && !fn && !item.row.classList.contains('selected');
       const min = configured.get('SERVO'+number+'_MIN')?.value;
       const max = configured.get('SERVO'+number+'_MAX')?.value;
       const pwm = Number(item.row.cells[2].textContent);
@@ -360,8 +364,14 @@ window.channelView = (() => {
       item.row.style.setProperty('--pwm',percent+'%');
       item.update();
     }
+    set('servo-free', free ? 'вільних: ' + free : '');
   }
 
+  try { $('servo-used').checked = localStorage.getItem('miniardu.servo-used') !== 'false'; } catch { /* Keep the default. */ }
+  $('servo-used').onchange = () => {
+    try { localStorage.setItem('miniardu.servo-used', String($('servo-used').checked)); } catch { /* Not remembered. */ }
+    render();
+  };
   $('reset-extremes').onclick = () => { limits.clear(); render(); };
   $('servo-read').onclick = readParams;
   // Motors 1–N in a row suit frames where every test step is a numbered motor.

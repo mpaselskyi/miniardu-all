@@ -89,6 +89,11 @@ const paramTable=(()=>{
   const el=id=>document.getElementById(id);
   const viewport=el('param-scroll'), body=el('diff'), table=el('param-table');
   const height=74;
+  // Typed but unsaved values, and enumerations switched to a free number.
+  const drafts=new Map(), free=new Set();
+  let draftsOf=null;
+  const dirty=()=>draftsOf===configured && drafts.size>0;
+  function forget(name) { drafts.delete(name); free.delete(name); }
   let names=[], actual, differences, filter, first=-1, end=-1, frameId;
   const panel=el('params');
   const expand=el('param-expand');
@@ -120,6 +125,7 @@ const paramTable=(()=>{
   el('param-first').onclick=()=>jump(false);
   el('param-last').onclick=()=>jump(true);
   viewport.addEventListener('keydown',event=>{
+    if (event.target.closest('input,select')) return;
     if (event.key==='End'||event.key==='Home') {
       event.preventDefault();
       jump(event.key==='End');
@@ -159,7 +165,7 @@ const paramTable=(()=>{
     row.setAttribute('aria-hidden','true');
     row.className='spacer';
     const cell=row.insertCell();
-    cell.colSpan=reference?4:3;
+    cell.colSpan=reference?5:4;
     cell.style.height=(n*height)+'px';
     return row;
   }
@@ -169,6 +175,57 @@ const paramTable=(()=>{
     button.textContent=text;
     button.onclick=handler;
     return button;
+  }
+  // The value field of a row. Enter saves, Escape restores the value of the board.
+  function editor(name,current,row,save) {
+    const values=paramInfo(name)?.values;
+    const list=values && !paramInfo(name).bits && !free.has(name);
+    const field=document.createElement(list?'select':'input');
+    field.className='param-value';
+    field.setAttribute('aria-label','Значення '+name);
+    const shown=()=>drafts.get(name) ?? valueText(current);
+    if (list) {
+      const codes=new Set([current,...Object.keys(values).map(Number).filter(Number.isFinite)]);
+      if (drafts.has(name) && Number.isFinite(Number(drafts.get(name)))) codes.add(Number(drafts.get(name)));
+      for (const n of [...codes].sort((a,b)=>a-b)) field.add(new Option(describedValue(name,n),valueText(n)));
+      field.add(new Option('Інше число…','custom'));
+    } else {
+      field.inputMode='decimal';
+      field.autocomplete='off';
+      field.spellcheck=false;
+    }
+    const refresh=()=>{
+      field.value=shown();
+      field.title=list ? field.selectedOptions[0]?.text || '' : 'Enter записує, Esc повертає';
+      row.classList.toggle('edited',drafts.has(name));
+      save.hidden=!drafts.has(name);
+    };
+    const take=text=>{
+      if (text.trim()===valueText(current)) drafts.delete(name);
+      else drafts.set(name,text);
+      row.classList.toggle('edited',drafts.has(name));
+      save.hidden=!drafts.has(name);
+    };
+    field.oninput=()=>{ if (field.value!=='custom') take(field.value); };
+    if (list) field.onchange=()=>{
+      if (field.value!=='custom') return refresh();
+      free.add(name);
+      paint(true);
+      const input=[...body.rows].find(r=>r.dataset.key===name)?.querySelector('.param-value');
+      input?.focus({preventScroll:true});
+      input?.select();
+    };
+    field.onkeydown=event=>{
+      if (event.key==='Enter' && drafts.has(name)) { event.preventDefault(); void editParam(name,false,drafts.get(name)); }
+      if (event.key==='Escape' && (drafts.has(name) || free.has(name))) {
+        event.stopPropagation();
+        forget(name);
+        paint(true);
+      }
+    };
+    save.onclick=()=>void editParam(name,false,drafts.get(name));
+    refresh();
+    return {field,take:text=>{ take(text); refresh(); if (field.value!==text) paint(true); }};
   }
   function createRow(i) {
     const name=names[i],current=actual.get(name),file=reference?.get(name);
@@ -181,7 +238,7 @@ const paramTable=(()=>{
     const title=action(name,()=>select(name,true),'param-key');
     title.title='Показати довідку';
     row.onclick=event=>{
-      if (!event.target.closest('button') && !window.getSelection().toString()) select(name,true);
+      if (!event.target.closest('button,input,select') && !window.getSelection().toString()) select(name,true);
     };
     key.append(favoriteStar(name),title);
     const desc=document.createElement('div');
@@ -189,9 +246,24 @@ const paramTable=(()=>{
     desc.textContent=parameterDocs(name) || groups[groupOf(name)][0];
     desc.title=desc.textContent;
     key.append(desc);
-    for (const v of [file,current]) {
+    const locked=paramProtection.locked(name);
+    const typical=defaultValue(name);
+    const editable=!locked && current!==undefined && Boolean(configured.get(name)?.type);
+    const save=action('Записати',null,'edit-param save-param');
+    save.setAttribute('aria-label','Записати '+name);
+    const edit=editable && editor(name,current,row,save);
+    for (const [v,kind] of [[file,'file'],[current,'board'],[typical,'default']]) {
       const cell=row.insertCell();
-      cell.textContent=valueText(v);
+      if (kind==='board' && edit) {
+        cell.append(edit.field);
+        if (edit.field.tagName==='SELECT') continue;
+      } else if (kind==='default' && edit && v!==undefined && valueText(v)!==valueText(current)) {
+        const back=action(valueText(v),()=>edit.take(valueText(v)),'param-default');
+        back.title='Підставити типове значення';
+        back.setAttribute('aria-label','Підставити типове для '+name);
+        cell.append(back);
+        cell.classList.add('changed');
+      } else cell.textContent=valueText(v);
       if (v===undefined) continue;
       const hint=document.createElement('small');
       hint.className='param-hint';
@@ -205,7 +277,6 @@ const paramTable=(()=>{
     }
     const cell=row.insertCell();
     const status=document.createElement('small');
-    const locked=paramProtection.locked(name);
     status.textContent=locked ? 'Лише читання' : differences.get(name) || '';
     if (current===undefined) status.textContent=!paramsComplete ? 'Ще не зчитано' : 'Відсутній на борту';
     if (status.textContent) cell.append(status);
@@ -213,10 +284,13 @@ const paramTable=(()=>{
       row.classList.add('different');
       cell.append(action('З файлу',()=>editParam(name,true),'edit-param'));
     }
-    if (!locked && current!==undefined && configured.get(name)?.type) {
-      const edit=action(mask?'Прапорці':'Змінити',()=>editParam(name),'edit-param'+(mask?' mask-action':''));
-      edit.setAttribute('aria-label','Змінити '+name);
-      cell.append(edit);
+    if (edit) {
+      cell.append(save);
+      if (mask) {
+        const flags=action('Прапорці',()=>editParam(name),'edit-param mask-action');
+        flags.setAttribute('aria-label','Прапорці '+name);
+        cell.append(flags);
+      }
     } else if (mask && file!==undefined) {
       cell.append(action('Перегляд',()=>openMask(name,file,true),'edit-param'));
     }
@@ -236,6 +310,7 @@ const paramTable=(()=>{
     const focused=document.activeElement;
     const key=focused?.closest('#diff tr')?.dataset.key;
     const label=key && (focused.getAttribute('aria-label') || focused.textContent);
+    const caret=key && focused.tagName==='INPUT' ? [focused.selectionStart,focused.selectionEnd] : null;
     const fragment=document.createDocumentFragment();
     if (first) fragment.append(spacer(first));
     for (let i=first;i<end;i++) fragment.append(createRow(i));
@@ -244,8 +319,9 @@ const paramTable=(()=>{
     el('param-last').disabled=!names.length || viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<1;
     if (key) {
       const row=[...body.rows].find(r=>r.dataset.key===key);
-      const button=row && [...row.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||b.textContent)===label);
+      const button=row && [...row.querySelectorAll('button,input,select')].find(b=>(b.getAttribute('aria-label')||b.textContent)===label);
       (button || viewport).focus({preventScroll:true});
+      if (caret && button?.tagName==='INPUT') button.setSelectionRange(...caret);
     }
   }
   viewport.addEventListener('scroll',()=>{
@@ -253,7 +329,8 @@ const paramTable=(()=>{
     frameId=requestAnimationFrame(()=>{frameId=0;paint();});
   },{passive:true});
   new ResizeObserver(()=>paint()).observe(viewport);
-  return {select,update(keys,values,diff,mode) {
+  return {select,forget,dirty,update(keys,values,diff,mode) {
+    if (draftsOf!==configured) { draftsOf=configured; drafts.clear(); free.clear(); }
     if (picked && !keys.includes(picked)) select('',false);
     if (picked && !el('param-help').hidden && values.get(picked)!==actual?.get(picked)) describeParameter(picked,el('help-body'));
     if (mode!==filter) viewport.scrollTop=0;

@@ -278,9 +278,6 @@ button:not(.primary,.danger):hover:enabled { color:var(--accent); background:var
 #motor-pad > button { grid-column:1/-1; background:#08755e }
 
 #diff .param-hint { display:block; white-space:normal; max-width:28em; color:var(--accent); font-weight:600; margin-top:3px }
-#enum-editor { background:var(--panel); color:var(--text); padding:24px; border:1px solid var(--line); border-radius:16px; max-width:min(95vw,520px) }
-#enum-editor::backdrop { background:#0a162b99 }
-#enum-options { display:block; width:100%; margin:8px 0 20px; max-width:75vw }
 #uart-help { color:var(--warning); background:var(--warn-bg); padding:10px; border-radius:8px }
 
 #catalog { padding:14px; background:var(--soft); border-radius:12px; margin:0 0 16px }
@@ -362,9 +359,11 @@ button:not(.primary,.danger):hover:enabled { color:var(--accent); background:var
 #diff-status { margin:9px 0; font-size:13px }
 #param-scroll { max-height:clamp(290px,53vh,760px); border:1px solid var(--line); border-radius:10px; overflow-anchor:none; scroll-padding-top:46px }
 #param-table { table-layout:fixed; min-width:800px; border-spacing:0; border-collapse:separate }
-#param-table col:first-child { width:36% }
-#param-table col:last-child { width:215px }
-#param-table.no-file col:first-child { width:52% }
+#param-table col:first-child { width:32% }
+#param-table col:nth-child(4) { width:14% }
+#param-table col:last-child { width:190px }
+#param-table.no-file col:first-child { width:40% }
+#param-table.no-file col:nth-child(4) { width:17% }
 #param-table.no-file col:nth-child(2),#param-table.no-file th:nth-child(2),#param-table.no-file tr:not(.spacer) td:nth-child(2) { display:none }
 #param-table th { z-index:1; padding:10px 12px }
 #diff tr:not(.spacer) td { height:74px; padding:4px 12px; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums }
@@ -535,3 +534,11 @@ body:has(#params.expanded:not([hidden])) { overflow:hidden }
 #mi-senders small { display:block; color:var(--muted); white-space:normal; min-width:200px }
 #mi-senders tr.rival small { color:var(--warning) }
 #mi-who.no-address th:nth-child(3),#mi-who.no-address td:nth-child(3) { display:none }
+@media (prefers-reduced-motion:no-preference) { #diag-rows article { animation:row-in .3s ease-out } }
+@keyframes row-in { from { opacity:0; transform:translateY(-6px) } }
+#outputs tr[hidden] { display:none }
+#diff .param-value { width:100%; min-width:0; min-height:32px; padding:4px 8px; font-size:14px; font-variant-numeric:tabular-nums }
+#diff .edited .param-value { border-color:var(--warning); box-shadow:0 0 0 1px var(--warning) }
+#diff .save-param { color:white; background:var(--action); border-color:transparent }
+#diff .param-default { border:0; background:none; padding:0; min-height:28px; font-size:14px; color:var(--accent); text-decoration:underline dotted }
+#diff td:nth-child(4) { color:var(--muted) }
