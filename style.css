@@ -651,3 +651,37 @@ main,.compact main { max-width:1700px; padding:0 20px 18px }
   #telemetry .hud-panel { top:10px }
 }
 #outputs input[type=range] { accent-color:var(--bar) }
+
+/* Accelerometer calibration */
+.accel-stage { display:grid; grid-template-columns:320px 1fr; gap:28px; align-items:center }
+#accel-picture { width:100%; height:min(270px,34vh); border-radius:10px; background:var(--tint) }
+.accel-stage p { margin:0 0 6px }
+#accel-title { font-size:28px; font-weight:600; line-height:1.2; min-height:1.2em }
+#accel-hint { font-size:17px; min-height:1.4em; color:var(--muted) }
+#accel-hint[data-state=ok] { color:var(--ok) }
+#accel-hint[data-state=warn] { color:var(--warning) }
+#accel-next { min-width:240px; min-height:52px; margin:6px 0 10px; font-size:20px }
+#accel-note { min-height:1.4em }
+#accel-steps { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; margin:10px 0 0; padding:0; list-style:none }
+#accel-steps li { padding:4px 4px 8px; border:2px solid var(--line); border-radius:8px; text-align:center; font-size:13px; color:var(--muted) }
+#accel-steps svg { display:block; width:100%; height:min(84px,11vh) }
+#accel-steps [data-state=now] { border-color:var(--action); color:var(--text) }
+#accel-steps [data-state=ok] { border-color:var(--ok); color:var(--ok) }
+#accel-steps [data-state=ok]::after { content:' ✓' }
+.accel-short { display:grid; grid-template-columns:max-content 1fr max-content 1fr; gap:8px 14px; align-items:center }
+.accel-short h2 { grid-column:1/-1; margin:0 }
+.accel-short .muted { margin:0 }
+#accel polygon { stroke-width:.8; stroke-linejoin:round }
+#accel .ground { fill:var(--track); stroke:none }
+#accel .body { fill:#5b6b84; stroke:#2f3b4f }
+#accel .battery { fill:#8fa3c0; stroke:#4a5b75 }
+#accel .arm { fill:#3f4c61; stroke:#2f3b4f }
+#accel .leg { fill:#7d8da6; stroke:#4a5b75 }
+#accel .prop { fill:#9fb3d155; stroke:#7f94b5 }
+#accel .prop.front { fill:#f0822e55; stroke:#e0701c }
+#accel .nose { fill:#f0822e; stroke:#a84f0e }
+@media (max-width:700px) {
+  .accel-stage { grid-template-columns:1fr; gap:12px }
+  #accel-steps { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .accel-short { grid-template-columns:1fr }
+}

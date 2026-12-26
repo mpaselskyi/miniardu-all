@@ -10,28 +10,29 @@
       if (localStorage.getItem('miniardu.theme') === 'dark') document.documentElement.dataset.theme = 'dark';
     } catch { /* Use light mode when storage is blocked. */ }
   </script>
-  <link rel="stylesheet" href="style.css?v=all28">
-  <script defer src="mav-fields.js?v=all28"></script>
-  <script defer src="protocol.js?v=all28"></script>
-  <script defer src="link.js?v=all28"></script>
-  <script defer src="flash.js?v=all28"></script>
-  <script defer src="serial.js?v=all28"></script>
-  <script defer src="descriptions.js?v=all28"></script>
-  <script defer src="metadata.js?v=all28"></script>
-  <script defer src="protection.js?v=all28"></script>
-  <script defer src="param-ui.js?v=all28"></script>
-  <script defer src="motors.js?v=all28"></script>
-  <script defer src="app.js?v=all28"></script>
-  <script defer src="channels.js?v=all28"></script>
-  <script defer src="frames.js?v=all28"></script>
-  <script defer src="hud.js?v=all28"></script>
-  <script defer src="quick.js?v=all28"></script>
-  <script defer src="noswap.js?v=all28"></script>
-  <script defer src="swap.js?v=all28"></script>
-  <script defer src="diagnostics.js?v=all28"></script>
-  <script defer src="inspector.js?v=all28"></script>
-  <link rel="stylesheet" href="guide.css?v=all28">
-  <script defer src="compare.js?v=all28"></script>
+  <link rel="stylesheet" href="style.css?v=all32">
+  <script defer src="mav-fields.js?v=all32"></script>
+  <script defer src="protocol.js?v=all32"></script>
+  <script defer src="link.js?v=all32"></script>
+  <script defer src="flash.js?v=all32"></script>
+  <script defer src="serial.js?v=all32"></script>
+  <script defer src="descriptions.js?v=all32"></script>
+  <script defer src="metadata.js?v=all32"></script>
+  <script defer src="protection.js?v=all32"></script>
+  <script defer src="param-ui.js?v=all32"></script>
+  <script defer src="motors.js?v=all32"></script>
+  <script defer src="app.js?v=all32"></script>
+  <script defer src="channels.js?v=all32"></script>
+  <script defer src="frames.js?v=all32"></script>
+  <script defer src="hud.js?v=all32"></script>
+  <script defer src="quick.js?v=all32"></script>
+  <script defer src="noswap.js?v=all32"></script>
+  <script defer src="swap.js?v=all32"></script>
+  <script defer src="diagnostics.js?v=all32"></script>
+  <script defer src="inspector.js?v=all32"></script>
+  <link rel="stylesheet" href="guide.css?v=all32">
+  <script defer src="compare.js?v=all32"></script>
+  <script defer src="accel.js?v=all32"></script>
 </head>
 <body>
   <main>
@@ -63,6 +64,7 @@
       <button aria-pressed="false" data-page="servos">Серви</button>
       <button aria-pressed="false" data-page="params">Параметри</button>
       <button aria-pressed="false" data-page="motors">Мотори</button>
+      <button aria-pressed="false" data-page="accel">Акселерометр</button>
       <button aria-pressed="false" data-page="uart">UART</button>
       <button aria-pressed="false" data-page="inspector">MAVLink Inspector</button>
       <button aria-pressed="false" data-page="firmware">Прошивка</button>
@@ -211,6 +213,29 @@
         <p class="muted" id="test-path"></p>
         <p id="map-status" role="status"></p>
         <p id="motor-status" role="status"></p>
+      </div>
+    </section>
+    <section id="accel" hidden>
+      <div class="panel">
+        <h2>Калібрування акселерометра <small class="muted">помаранчевий бік: ніс</small></h2>
+        <div class="accel-stage">
+          <svg id="accel-picture" viewBox="-85 -130 170 170" role="img" aria-labelledby="accel-title"></svg>
+          <div>
+            <p id="accel-count" class="muted"></p>
+            <p id="accel-title" role="status"></p>
+            <p id="accel-hint"></p>
+            <button id="accel-next" class="primary">Почати</button>
+            <p id="accel-note" class="muted" role="status"></p>
+          </div>
+        </div>
+        <ol id="accel-steps"></ol>
+      </div>
+      <div class="panel accel-short">
+        <h2>Коротко, без перевертання</h2>
+        <button id="accel-simple">Просте калібрування</button>
+        <span class="muted">Борт стоїть рівно. Менш точне за 6 положень.</span>
+        <button id="accel-level">Рівень горизонту</button>
+        <span class="muted">Борт стоїть рівно. Виправляє лише нахил горизонту.</span>
       </div>
     </section>
     <section id="uart" hidden>

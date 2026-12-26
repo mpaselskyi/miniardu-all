@@ -207,6 +207,7 @@ function onMessage(message) {
   const time = performance.now();
   live.set(message.id, { message, time });
   window.channelView?.receive(message, time);
+  window.accelCalibration?.receive(message);
   if (message.id === 147) batteries.set(message.payload[32], { message, time });
   if (message.id === 132 || message.id === 173) ranging.set(message.id === 132 ? message.payload[11] : -1, { message, time });
   if (message.id >= 11030 && message.id <= 11032) {
@@ -268,6 +269,7 @@ function render() {
   $('load-params').disabled = !online || disabled || Boolean(loadingParams);
   $('compare').disabled = $('compare-close').disabled = operation === 'batch';
   window.paramWriter?.controls();
+  window.accelCalibration?.render();
   $('save-params').disabled = !paramsComplete || disabled;
   $('read-uart').disabled = !online || disabled || Boolean(loadingParams);
   $('reboot').disabled = udp || armed || disabled || !comPorts.usable;

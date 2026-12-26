@@ -6,3 +6,6 @@
 #side > nav button { color:#cfdeef; padding-inline:12px; font-size:14px }
 #side > nav button:hover:enabled:not(.primary,.danger) { color:white; background:#28435e }
 #side > nav button[aria-pressed=true],#side > nav button[aria-pressed=true]:hover:enabled:not(.primary,.danger) { background:#c7f6ee;color:#0c4545 }
+/* Ten menu buttons and the view buttons in one row. Last, because it narrows the rules above. */
+@media(min-width:941px) and (max-width:1330px) { #side > nav { gap:1px } #side > nav button,.compact #side > nav button { padding-inline:7px; font-size:13px } }
+@media(min-width:941px) and (max-width:1100px) { #side > nav button,.compact #side > nav button { padding-inline:4px; font-size:12.5px } }
