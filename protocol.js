@@ -136,61 +136,120 @@ function uartStats(text) {
   return ports;
 }
 
+const crc8 = (bytes, start, end, poly) => {
+  let crc = 0;
+  for (; start < end; start++) {
+    crc ^= bytes[start];
+    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ (crc & 128 ? poly : 0)) & 255;
+  }
+  return crc;
+};
+const crc16 = (bytes, start, end) => {
+  let crc = 0;
+  for (; start < end; start++) {
+    crc ^= bytes[start] << 8;
+    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ (crc & 0x8000 ? 0x1021 : 0)) & 65535;
+  }
+  return crc;
+};
+const sumOf = (bytes, start, end) => { let sum = 0; while (start < end) sum += bytes[start++]; return sum; };
+const hexDigits = (bytes, at) => /^[0-9a-f]{2}$/i.test(decode.decode(bytes.subarray(at, at + 2))) ? parseInt(decode.decode(bytes.subarray(at, at + 2)), 16) : -1;
+
+// Each entry: name, valid frames needed, and a check that returns the length of a whole valid frame at i, or 0.
+// Weak checksums need more frames in a row.
+const uartFormats = [
+  ['GPS UBX', 1, (b, i, left) => {
+    if (b[i] !== 0xb5 || b[i+1] !== 0x62 || left < 8) return 0;
+    const end = i + 6 + (b[i+4] | b[i+5] << 8);
+    if (end + 2 > b.length) return 0;
+    let x = 0, y = 0;
+    for (let p = i + 2; p < end; p++) { x = (x + b[p]) & 255; y = (y + x) & 255; }
+    return b[end] === x && b[end+1] === y ? end + 2 - i : 0;
+  }],
+  ['GPS NMEA', 1, (b, i) => {
+    if (b[i] !== 36 || !(b[i+1] >= 65 && b[i+1] <= 90)) return 0;
+    let end = i + 1, crc = 0;
+    while (end < b.length && end - i < 120 && b[end] !== 42 && b[end] >= 32 && b[end] < 127) crc ^= b[end++];
+    return b[end] === 42 && end - i > 5 && hexDigits(b, end + 1) === crc ? end + 3 - i : 0;
+  }],
+  ['GPS Septentrio SBF', 1, (b, i, left) => {
+    if (b[i] !== 36 || b[i+1] !== 64 || left < 8) return 0;
+    const length = b[i+6] | b[i+7] << 8;
+    return length >= 8 && length % 4 === 0 && length <= left && crc16(b, i + 4, i + length) === (b[i+2] | b[i+3] << 8) ? length : 0;
+  }],
+  ['MSP', 2, (b, i, left) => mspFrame(b, i, left, fn => fn !== 182 && fn !== 0x1f01 && fn !== 0x1f02)],
+  ['MSP DisplayPort (OSD)', 2, (b, i, left) => mspFrame(b, i, left, fn => fn === 182)],
+  ['MSP оптичний потік / далекомір', 2, (b, i, left) => mspFrame(b, i, left, fn => fn === 0x1f01 || fn === 0x1f02)],
+  ['CRSF / ELRS', 3, (b, i, left) => {
+    const length = b[i+1];
+    return [0xc8, 0xea, 0xee, 0xec].includes(b[i]) && length >= 3 && length <= 62 && left >= length + 2 &&
+      crc8(b, i + 2, i + length + 1, 0xd5) === b[i+length+1] ? length + 2 : 0;
+  }],
+  ['Ghost (GHST)', 3, (b, i, left) => {
+    const length = b[i+1];
+    return [0x82, 0x83, 0x89].includes(b[i]) && length >= 3 && length <= 62 && left >= length + 2 &&
+      crc8(b, i + 2, i + length + 1, 0xd5) === b[i+length+1] ? length + 2 : 0;
+  }],
+  ['FlySky iBUS', 2, (b, i, left) => b[i] === 32 && b[i+1] === 64 && left >= 32 &&
+    ((65535 - sumOf(b, i, i + 30)) & 65535) === (b[i+30] | b[i+31] << 8) ? 32 : 0],
+  ['Ймовірно SBUS', 3, (b, i, left) => b[i] === 15 && left >= 25 && [0, 4, 20, 36, 52].includes(b[i+24]) && !(b[i+23] & 0xf0) &&
+    (left < 26 || b[i+25] === 15) ? 25 : 0],
+  ['Лідар Benewake / TFmini', 3, (b, i, left) => b[i] === 0x59 && b[i+1] === 0x59 && left >= 9 && (sumOf(b, i, i + 8) & 255) === b[i+8] ? 9 : 0],
+  ['Оптичний потік MicoLink (MTF)', 2, (b, i, left) => b[i] === 0xef && left >= 7 + b[i+5] && b[i+5] <= 64 &&
+    (sumOf(b, i, i + 6 + b[i+5]) & 255) === b[i+6+b[i+5]] ? 7 + b[i+5] : 0],
+  ['Оптичний потік CXOF', 4, (b, i, left) => b[i] === 0xfe && b[i+1] === 4 && left >= 9 && b[i+8] === 0xaa ? 9 : 0],
+  ['Ймовірно телеметрія ESC (BLHeli / KISS)', 3, (b, i, left) => left >= 10 && b[i] < 180 && b[i+1] + b[i+2] > 0 && crc8(b, i, i + 9, 7) === b[i+9] ? 10 : 0],
+];
+function mspFrame(b, i, left, wanted) {
+  if (b[i] !== 36 || ![60, 62, 33].includes(b[i+2])) return 0;
+  if (b[i+1] === 77 && left >= 6 + b[i+3]) {
+    const end = i + 5 + b[i+3];
+    let sum = 0;
+    for (let p = i + 3; p < end; p++) sum ^= b[p];
+    return sum === b[end] && wanted(b[i+4]) ? end + 1 - i : 0;
+  }
+  if (b[i+1] === 88 && left >= 9) {
+    const end = i + 8 + (b[i+6] | b[i+7] << 8);
+    return end < b.length && crc8(b, i + 3, end, 0xd5) === b[end] && wanted(b[i+4] | b[i+5] << 8) ? end + 1 - i : 0;
+  }
+  return 0;
+}
+
+// Name the protocol in a piece of a UART stream, or return an empty string.
 function detectUart(bytes) {
-  const counts = [0, 0, 0, 0, 0, 0, 0, 0];
-  function crc8(start, end, poly = 213) {
-    let crc = 0;
-    for (const byte of bytes.subarray(start,end)) {
-      crc ^= byte;
-      for (let k=0; k<8; k++) crc = ((crc << 1) ^ (crc & 128 ? poly : 0)) & 255;
+  const messages = new PacketReader().push(bytes);
+  if (messages.length > 1 || messages.length && bytes.length < 600) {
+    const from = new Map();
+    for (const m of messages) {
+      const key = m.sys + ' / ' + m.comp;
+      if (!from.has(key)) from.set(key, new Set());
+      from.get(key).add(typeof mavFields !== 'undefined' && mavFields[m.id]?.[0] || '#' + m.id);
     }
-    return crc;
+    const version = [...new Set(messages.map(m => m.v2 ? 2 : 1))].sort().join(' і ');
+    return 'MAVLink ' + version + ' · ' + [...from].slice(0, 3).map(([key, names]) => 'SYS / COMP ' + key + ': ' + [...names].slice(0, 4).join(', ') +
+      (names.size > 4 ? '…' : '')).join('; ');
   }
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] === 36 && bytes[i + 1] === 71) {
-      let end = i + 1;
-      let crc = 0;
-      while (end < bytes.length && end - i < 100 && bytes[end] !== 42 && bytes[end] !== 13) crc ^= bytes[end++];
-      if (bytes[end] === 42 && crc.toString(16).padStart(2, '0') === decode.decode(bytes.slice(end + 1, end + 3)).toLowerCase()) counts[0]++;
+  let best = '', most = 0;
+  for (const [name, needed, frame] of uartFormats) {
+    let found = 0, covered = 0;
+    for (let i = 0; i < bytes.length;) {
+      const length = frame(bytes, i, bytes.length - i);
+      if (length) { found++; covered += length; i += length; }
+      else i++;
     }
-    if (bytes[i] === 181 && bytes[i + 1] === 98 && i + 8 <= bytes.length) {
-      const end = i + 6 + (bytes[i + 4] | bytes[i + 5] << 8);
-      if (end + 2 > bytes.length) continue;
-      let a = 0, b = 0;
-      for (let p = i + 2; p < end; p++) { a = (a + bytes[p]) & 255; b = (b + a) & 255; }
-      if (bytes[end] === a && bytes[end + 1] === b) counts[1]++;
-    }
-    const left = bytes.length-i;
-    if (bytes[i] === 36 && [60,62].includes(bytes[i+2])) {
-      let fn = -1;
-      if (bytes[i+1] === 77 && left >= 6 + bytes[i+3]) {
-        const end = i+5+bytes[i+3];
-        const sum = bytes.subarray(i+3,end).reduce((a,b) => a^b,0);
-        if (sum === bytes[end]) fn = bytes[i+4];
-      } else if (bytes[i+1] === 88 && left >= 9) {
-        const end = i+8+(bytes[i+6] | bytes[i+7]<<8);
-        if (end < bytes.length && crc8(i+3,end) === bytes[end]) fn = bytes[i+4] | bytes[i+5]<<8;
-      }
-      if (fn >= 0) counts[fn === 182 ? 3 : fn === 0x1f02 ? 4 : 2]++;
-    }
-    const length = bytes[i+1];
-    if ([0xc8,0xea,0xee].includes(bytes[i]) && length >= 3 && length <= 62 && left >= length+2 &&
-        crc8(i+2,i+length+1) === bytes[i+length+1]) counts[5]++;
-    if (left >= 32 && bytes[i] === 32 && bytes[i+1] === 64) {
-      const sum = bytes.subarray(i,i+30).reduce((a,b)=>a-b,65535);
-      if (sum === (bytes[i+30] | bytes[i+31]<<8)) counts[6]++;
-    }
-    if (left >= 50 && bytes[i] === 15 && bytes[i+24] === 0 && bytes[i+25] === 15 && bytes[i+49] === 0) counts[7]++;
+    // The right format explains most of the stream; chance matches of weak checks do not.
+    if (found >= needed && covered > most && (needed < 3 || covered * 2 > bytes.length)) { most = covered; best = name; }
   }
-  for (let i=0; i+30<=bytes.length; i++) {
-    if ([0,10,20].every(n => {
-      const pos = i+n;
-      return bytes[pos] < 180 && bytes[pos+1]+bytes[pos+2] > 0 &&
-        crc8(pos,pos+9,7) === bytes[pos+9];
-    })) return 'Ймовірно ESC BLHeli';
-  }
-  counts.push(new PacketReader().push(bytes).length);
-  const maximum = Math.max(...counts);
-  const names = ['GPS NMEA','GPS UBX','MSP','MSP DisplayPort','MSP Optical Flow','CRSF / ELRS','iBUS','Ймовірно SBUS','MAVLink'];
-  return maximum >= 2 ? names[counts.indexOf(maximum)] : '';
+  if (best) return best;
+  // Torn frames: a driver on the board took a part of the bytes. Typical headers still show the format.
+  let ubx = 0;
+  for (let i = 0; i + 5 < bytes.length; i++)
+    if (bytes[i] === 0xb5 && bytes[i+1] === 0x62 && [1,2,5,6,10,13,16,19,33,39,41].includes(bytes[i+2]) && bytes[i+5] < 8) ubx++;
+  const text = decode.decode(bytes);
+  if (ubx >= 2) return 'Ймовірно GPS UBX (пакети неповні)';
+  if ((text.match(/\$(?:G[NPLABQ]|BD)[A-Z]{3},/g) || []).length >= 2) return 'Ймовірно GPS NMEA (пакети неповні)';
+  if ((text.match(/\$[MX][<>]/g) || []).length >= 3) return 'Ймовірно MSP (пакети неповні)';
+  const printable = bytes.reduce((n, b) => n + (b >= 32 && b < 127 || b === 10 || b === 13 || b === 9), 0);
+  if (bytes.length >= 24 && printable > bytes.length * .97) return 'Текст: «' + text.replace(/\s+/g, ' ').trim().slice(0, 40) + '»';
+  return '';
 }

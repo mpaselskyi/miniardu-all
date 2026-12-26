@@ -542,3 +542,4 @@ body:has(#params.expanded:not([hidden])) { overflow:hidden }
 #diff .save-param { color:white; background:var(--action); border-color:transparent }
 #diff .param-default { border:0; background:none; padding:0; min-height:28px; font-size:14px; color:var(--accent); text-decoration:underline dotted }
 #diff td:nth-child(4) { color:var(--muted) }
+.port-found { display:block; max-width:230px; margin-top:4px; overflow:hidden; text-overflow:ellipsis; color:var(--accent) }

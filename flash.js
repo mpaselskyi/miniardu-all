@@ -85,7 +85,11 @@ class Bootloader {
       await Promise.race([new Promise(resolve => { this.wake = resolve; }), sleep(Math.min(100, until - performance.now()))]);
     if (this.queue.length < bytes + 2) throw new Error(this.lost ? 'Зв’язок із платою обірвався.' : 'Bootloader не відповів.');
     const response = Uint8Array.from(this.queue.splice(0, bytes + 2));
-    if (response[bytes] !== 0x12 || response[bytes + 1] !== 0x10) throw new Error('Bootloader відхилив запит.');
+    if (response[bytes] !== 0x12 || response[bytes + 1] !== 0x10) {
+      const code = response[bytes] === 0x12 ? response[bytes + 1] : 0;
+      throw Object.assign(new Error('Bootloader відповів: ' + ({0x11:'операція не вдалася (FAILED)', 0x13:'запит некоректний (INVALID)'}[code] ||
+        'незрозуміло, ' + [...response].map(byte => byte.toString(16).padStart(2, '0')).join(' ')) + '.'), {code});
+    }
     return bytes === 4 ? new DataView(response.buffer).getUint32(0, true) : undefined;
   }
 
@@ -103,6 +107,23 @@ class Bootloader {
       } catch { /* A USB bootloader may still be starting, or this is not one. */ }
     }
     return null;
+  }
+
+  // Erase and write the whole image. A failure tells at which byte the board stopped accepting it.
+  async write(image, progress) {
+    // After a broken attempt the bootloader still holds a few old words and would write them into
+    // the erased flash. Asking for the checksum makes it drop them first.
+    await this.exchange([0x29], 4, 7000);
+    progress(0, 'Стираю стару прошивку, до 25 с…');
+    await this.exchange([0x23], 0, 25000);
+    for (let offset = 0; offset < image.length; offset += 252) {
+      const part = image.subarray(offset, offset + 252);
+      try { await this.exchange([0x27, part.length, ...part]); }
+      catch (error) { error.offset = offset; throw error; }
+      if (offset % (252 * 16) === 0) progress(95 * offset / image.length, 'Записую ' + Math.floor(100 * offset / image.length) + ' %. Не виймай кабель.');
+    }
+    progress(96, 'Перевіряю CRC…');
+    if (await this.exchange([0x29], 4, 7000) !== flashCrc(image, this.info.size)) throw Object.assign(new Error('CRC не збігся.'), {offset:-1});
   }
 
   // Leave the bootloader and start the firmware.
@@ -182,21 +203,27 @@ async function programApj(port, firmware, confirm, progress, needPort) {
       progress(0, 'Запис скасовано. Плата повертається до старої прошивки.');
       return false;
     }
-    progress(0, 'Стираю стару прошивку, до 25 с…');
     erased = true;
-    await loader.exchange([0x23], 0, 25000);
-    for (let offset = 0; offset < firmware.image.length; offset += 252) {
-      const part = firmware.image.subarray(offset, offset + 252);
-      await loader.exchange([0x27, part.length, ...part]);
-      if (offset % (252 * 16) === 0) progress(95 * offset / firmware.image.length, 'Записую ' + Math.floor(100 * offset / firmware.image.length) + ' %. Не виймай кабель.');
+    try { await loader.write(firmware.image, progress); }
+    catch (error) {
+      if (loader.lost || error.offset === undefined) throw error;
+      const place = failure => failure.offset < 0 ? '' : ' Місце: байт ' + failure.offset + ' із ' + firmware.image.length + '.';
+      progress(0, error.message + place(error) + ' Стираю й пишу ще раз, спроба 2 з 2…');
+      await sleep(1500);   // Let the bootloader give up on a half-received block.
+      const info = loader.info;
+      if (!await loader.identify(4)) { loader.info = info; error.message += place(error); throw error; }
+      try { await loader.write(firmware.image, progress); }
+      catch (again) {
+        again.message += place(again);
+        if (again.offset >= 0 && again.offset === error.offset) again.message += ' Обидві спроби спинилися там само: схоже, плата не приймає запис у цьому місці flash.';
+        throw again;
+      }
     }
-    progress(96, 'Перевіряю CRC…');
-    if (await loader.exchange([0x29], 4, 7000) !== flashCrc(firmware.image, size)) throw new Error('CRC не збігся.');
     erased = false;
     progress(100, 'Записано, CRC збігся. Плата запускається, тепер можна підключатися.');
     return true;
   } catch (error) {
-    if (erased) error.message += ' Плата лишилася в bootloader. Натисни «Прошити» ще раз.';
+    if (erased) error.message += ' Прошивка на платі неповна, але bootloader цілий. Вийми і встав USB та натисни «Прошити» ще раз. Якщо не допоможе, запиши файл with_bl.hex через DFU (кнопка BOOT); він може скинути параметри.';
     throw error;
   } finally {
     // Never leave a board with working firmware waiting in the bootloader.

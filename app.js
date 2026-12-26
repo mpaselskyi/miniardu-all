@@ -387,6 +387,10 @@ function renderUart() {
       }
       action.firstChild.disabled = Boolean(reason);
       action.firstChild.title = reason;
+      const known = recognised.get(port) || '';
+      const note = action.querySelector('.port-found') || action.appendChild(document.createElement('small'));
+      note.className = 'port-found';
+      if (note.textContent !== known) note.textContent = note.title = known;
     }
     if (entry?.rx > 0) row.cells[4].dataset.state = 'ok';
     if (entry?.tx > 0) row.cells[5].dataset.state = 'ok';
@@ -408,63 +412,105 @@ function uartProgress(id,stage,fraction,stats,state='running') {
   set(id+'-stats',stats);
 }
 
+// What each port was last recognised as, for the table. Cleared with the board.
+const recognised = new Map();
+// Read a port of the board. While the board answers one request it runs nothing else, so its own
+// driver cannot take bytes: each answer is an unbroken piece of the stream. The pieces stay far
+// below the 500 ms at which ArduPilot reports a stuck main loop.
+async function readBoardPort(board, device, {baud = 0, limit, enough, progress}) {
+  const pieces = [];
+  let size = 0, replies = 0, sent = 0;
+  const receive = ({id,payload}) => {
+    if (id !== 126 || payload[6] !== device || !(payload[7] & 1) || payload[8] > 70) return;
+    replies++;
+    size += payload[8];
+    pieces.push(payload.slice(9,9+payload[8]));
+    while (size > 12000) size -= pieces.shift().length;
+  };
+  const joined = () => { const all = new Uint8Array(size); let at = 0; for (const p of pieces) { all.set(p,at); at += p.length; } return all; };
+  const request = new Uint8Array(79);
+  const view = new DataView(request.buffer);
+  view.setUint32(0,baud,true);
+  view.setUint16(4,80,true);    // Listen for 80 ms, then leave the board alone: it also has to talk to us.
+  request[6] = device;
+  request[7] = 2 | 16;          // Respond, in several messages.
+  board.pending.add(receive);
+  try {
+    while (sent < limit) {
+      if (link !== board || !board.online || board.board.payload[6] & 128) throw new Error('Перевірку перервано.');
+      await board.send(126,request);
+      sent++;
+      await sleep(300);
+      const bytes = joined(), detected = bytes.length ? detectUart(bytes) : '';
+      progress(sent,bytes,detected);
+      if (enough(sent,bytes,detected)) break;
+    }
+    const bytes = joined();
+    return {bytes, replies, detected:bytes.length ? detectUart(bytes) : ''};
+  } finally { board.pending.delete(receive); }
+}
+
 function probeBoardPort(port) {
   return run('probe-port', async () => {
     const board = link;
     if (!board?.online || board.board.payload[6] & 128) return;
     if ($('transport').value === 'UDP' && !confirm('Перевірити ' + port + ' через UDP? Не вибирай порт поточного зв’язку. Читання RX може перервати потік даних до контролера.')) return;
     const device = 100 + Number(port.slice(6));
-    const bytes = [];
-    let replies = 0;
-    const baud = configured.get(port+'_BAUD')?.value;
-    const speed = baud === undefined ? 'поточна швидкість' : (baudCodes.get(baud) ?? (baud < 2000 ? baud*1000 : baud))+' бод';
-    function showPort(step,state='running') {
-      const protocol = bytes.length ? detectUart(Uint8Array.from(bytes)) : '';
-      const action = state==='running' ? 'Читаю RX' : state==='stopped' ? 'Перервано' : 'Завершено';
-      uartProgress('port',port+' · '+speed+' · '+action,step/40,
-        'Запити '+step+'/40 · Відповіді '+replies+' · RX '+bytes.length+' Б · '+
-        (protocol || (bytes.length ? 'Протокол не визначено' : replies ? 'RX порожній' : 'Без відповіді')),state);
-      set('hex',bytes.slice(0,64).map(n=>n.toString(16).padStart(2,'0')).join(' '));
-    }
-    const receive = ({id,payload}) => {
-      if (id === 126 && payload[6] === device && payload[7] & 1 && payload[8] <= 70) {
-        replies++;
-        bytes.push(...payload.subarray(9,9+payload[8]));
-      }
+    const code = configured.get(port+'_BAUD')?.value, protocol = configured.get(port+'_PROTOCOL')?.value;
+    const speed = code === undefined ? 0 : baudCodes.get(code) ?? (code < 2000 ? code*1000 : code);
+    const expected = protocol === undefined ? '' : ' У параметрах: ' + (protocolNames.get(protocol) ?? protocol) + (speed ? ', ' + speed + ' бод' : '') + '.';
+    const flowing = performance.now() - uartSample < 5500 && rates.get(port)?.rx > 0;
+    const hex = bytes => set('hex',[...bytes.subarray(0,64)].map(n => n.toString(16).padStart(2,'0')).join(' '));
+    const show = (title,fraction,bytes,detected,state='running') => {
+      uartProgress('port',port+' · '+title,fraction,'RX '+bytes.length+' Б · '+(detected || (bytes.length ? 'Протокол ще не визначено' : 'Байтів ще немає')),state);
+      hex(bytes);
     };
-    const request = new Uint8Array(79);
-    request[6] = device;
-    request[7] = 2;
-    set('hex','');
-    set('port-result',port + ' · читаю RX…');
-    showPort(0);
-    const panel=$('port-progress');
+    const finish = (bytes,detected,text) => {
+      show('Завершено',1,bytes,detected || (bytes.length ? 'Протокол не визначено' : 'Байтів немає'),'done');
+      recognised.set(port,detected || (bytes.length ? 'Невідомий протокол' : 'Байтів немає'));
+      set('port-result',port+' · '+text);
+    };
+    set('port-result',port+' · читаю RX…');
+    show('Читаю RX',0,new Uint8Array(),'');
+    const panel = $('port-progress');
     if (panel.getBoundingClientRect().bottom > innerHeight) panel.scrollIntoView({block:'nearest'});
-    board.pending.add(receive);
-    let sent=0;
+    // A GPS driver without a fix on the format changes the speed itself every 1.2 s, so listen for a while.
+    let result;
     try {
-      for (let i=0; i<40; i++) {
-        if (link !== board || !board.online || board.board.payload[6] & 128) throw new Error('Перевірку перервано.');
-        await board.send(126,request);
-        sent++;
-        await sleep(60);
-        if (board !== link) return;
-        if (sent<40) showPort(sent);
-      }
-      showPort(sent,'done');
+      result = await readBoardPort(board,device,{limit:40,
+        progress:(n,bytes,detected) => show('Читаю RX',n/40,bytes,detected),
+        enough:(n,bytes,detected) => detected && !detected.startsWith('Ймовірно') ? n >= (detected.startsWith('MAVLink') ? 8 : 3) : !bytes.length && n >= 10});
     } catch (error) {
-      if (board===link) showPort(sent,'stopped');
+      $('port-progress').dataset.state = 'stopped';
       throw error;
-    } finally {
-      board.pending.delete(receive);
     }
-    if (link !== board) return;
-    const detected = detectUart(Uint8Array.from(bytes));
-    const status = bytes.length ? detected || 'Невідомий протокол' :
-      replies ? 'Борт відповів, але RX порожній.' :
-      'Немає відповіді SERIAL_CONTROL. Перевір наявність даних RX, підтримку прошивки й двосторонню передачу MAVLink у програмі-посереднику.';
-    set('port-result', port + ' · ' + bytes.length + ' Б · ' + status);
-    set('hex',bytes.slice(0,64).map(n => n.toString(16).padStart(2,'0')).join(' '));
+    let {bytes,detected} = result;
+    if (detected) return finish(bytes,detected,detected+'.'+expected);
+    if (!bytes.length) return finish(bytes,'',flowing
+      ? 'дані на порт ідуть, але їх читає окремий потік борта і через MAVLink він їх не віддає. Так буває з приймачем керування.'+expected
+      : 'за 3 с жодного байта. Перевір живлення пристрою, дріт TX пристрою → RX борта і чи не переплутані TX та RX.'+expected);
+    const speeds = [115200,57600,38400,9600,19200,230400,420000,460800,921600].filter(n => n !== speed);
+    if (!confirm(port+': байти є, але протокол не впізнано'+(speed ? ' на '+speed+' бод' : '')+'.\nСпробувати інші швидкості? До перезапуску контролера цей порт може працювати неправильно.'))
+      return finish(bytes,'','байти є, протокол не впізнано. Часта причина: інша швидкість.'+expected);
+    let match = 0;
+    try {
+      for (const [index,baud] of speeds.entries()) {
+        const found = await readBoardPort(board,device,{baud,limit:6,
+          progress:(n,piece,name) => show(baud+' бод · '+(index+1)+' із '+speeds.length,(index+n/6)/speeds.length,piece,name),
+          enough:(n,piece,name) => n >= 3 && name && !name.startsWith('Ймовірно')});
+        if (found.detected) { bytes = found.bytes; detected = found.detected; match = baud; break; }
+      }
+    } finally {
+      // Give the port its configured speed back.
+      if (speed && link === board && board.online) {
+        const back = new Uint8Array(79);
+        new DataView(back.buffer).setUint32(0,speed,true);
+        back[6] = device;
+        await board.send(126,back).catch(() => {});
+      }
+    }
+    finish(bytes,detected && detected+' · '+match+' бод',(match ? detected+' на швидкості '+match+' бод.' : 'жодна з '+(speeds.length+1)+' швидкостей не дала відомого протоколу. Можливий інвертований сигнал або невідомий пристрій.')+
+      expected+' Перезапусти контролер, щоб порт працював як раніше.');
   }, 'port-result');
 }
 
@@ -498,6 +544,7 @@ function clearBoard() {
   esc.clear();
   batteries.clear();
   rates.clear();
+  recognised.clear();
   uartSample = -Infinity;
   set('hex','');
   set('port-result','');
