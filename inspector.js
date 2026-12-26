@@ -115,11 +115,61 @@ window.mavInspector=(()=>{
       button.setAttribute('aria-pressed',String(chosen===s.source));
     });
   }
+  // The board's own MAVLink ports. Whoever talks there may never show up as a sender:
+  // the board keeps packets addressed to itself and forwards only broadcasts.
+  // MAVn is the n-th SERIAL port with a MAVLink protocol, counted from SERIAL0.
+  const adapters=[0x10c4,0x0403,0x1a86,0x067b];   // CP210x, FTDI, CH340, PL2303
+  function boardPorts() {
+    if (!link?.online) return [];
+    const value=name=>configured.get(name)?.value;
+    const fresh=performance.now()-uartSample<6500;
+    const vendor=link.port?.sources ? 0 : link.port?.getInfo?.().usbVendorId;
+    return Array.from({length:10},(_,n)=>'SERIAL'+n).filter(port=>[1,2,43].includes(value(port+'_PROTOCOL'))).map((port,i,all)=>{
+      const entry=fresh ? rates.get(port) : null, usb=/^OTG/.test(entry?.device||'');
+      // Earlier ports must be known, or the count is wrong.
+      const counted=Array.from({length:Number(port.slice(6))},(_,k)=>value('SERIAL'+k+'_PROTOCOL')).every(v=>v!==undefined);
+      const options=counted ? value('MAV'+(i+1)+'_OPTIONS') : undefined;
+      const closed=options!==undefined ? options&2 ? 'MAV'+(i+1)+'_OPTIONS' : '' : value(port+'_OPTIONS')&1024 ? port+'_OPTIONS' : '';
+      const mine=usb && vendor && !adapters.includes(vendor);
+      const heard=entry?.rx>0;
+      const notes=[mine ? 'USB борта, ймовірно зв’язок цієї сторінки' : usb && 'USB борта',
+        !entry ? (fresh ? 'лічильників цього порту немає' : uartError ? 'прошивка не дає лічильників портів' : 'чекаю лічильники') :
+        mine ? '' : heard ? 'сюди борту надсилають дані'+(vendor && !adapters.includes(vendor) ? '' : ' (це може бути й сама сторінка)') : 'сюди ніхто не надсилає',
+        entry && 'борт передає '+entry.tx.toFixed(2).replace('.',',')+' кБ/с',
+        closed && 'пересилання вимкнено в '+closed+', тому пристрою з цього порту тут не видно'].filter(Boolean);
+      return {port,title:port+(entry?' · '+entry.device:'')+' · '+(protocolNames.get(value(port+'_PROTOCOL'))||'MAVLink High Latency'),
+        note:notes.join(' · '),rx:entry ? entry.rx.toFixed(2).replace('.',',') : '—',state:!entry ? '—' : heard ? 'надсилають' : 'тиша',quiet:!heard};
+    });
+  }
+  function paintPorts() {
+    const list=boardPorts(), body=$('mi-ports'), key=list.map(p=>p.port).join();
+    if (body.dataset.key!==key) {
+      body.dataset.key=key;
+      body.replaceChildren();
+      if (list.length) {
+        const head=document.createElement('th');
+        head.colSpan=7; head.scope='rowgroup'; head.textContent='MAVLink-порти борта';
+        body.insertRow().append(head);
+      }
+      for (const {port} of list) {
+        const row=tableRow(body,['','—','—','—','','—','']);
+        row.dataset.port=port;
+        row.cells[0].append(document.createElement('strong'),document.createElement('small'));
+      }
+    }
+    list.forEach((p,i)=>{
+      const row=body.rows[i+1], cells=row.cells;
+      put(cells[0].firstChild,p.title); put(cells[0].lastChild,p.note);
+      put(cells[4],p.rx); put(cells[6],p.state);
+      row.classList.toggle('stale',p.quiet);
+    });
+  }
   const put=(node,text)=>{ if (node.textContent!==text) node.textContent=text; };
   function paint() {
     if (page!=='inspector'||paused) return;
     const now=performance.now(), query=$('mi-query').value.trim().toUpperCase();
     paintSenders(now);
+    paintPorts();
     const source=chosen;
     const list=[...entries.values()].filter(e=>(!source||source===e.source)&&
       (!query||e.name.includes(query)||String(e.m.id)===query)).sort((a,b)=>a.m.id-b.m.id || a.source.localeCompare(b.source));

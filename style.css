@@ -531,7 +531,7 @@ body:has(#params.expanded:not([hidden])) { overflow:hidden }
 .mi-title { margin:12px 0 8px }
 #mi-who { font-variant-numeric:tabular-nums }
 #mi-senders button { font:inherit; font-weight:600; text-align:left }
-#mi-senders small { display:block; color:var(--muted); white-space:normal; min-width:200px }
+#mi-senders small,#mi-ports small { display:block; color:var(--muted); white-space:normal; min-width:200px }
 #mi-senders tr.rival small { color:var(--warning) }
 #mi-who.no-address th:nth-child(3),#mi-who.no-address td:nth-child(3) { display:none }
 @media (prefers-reduced-motion:no-preference) { #diag-rows article { animation:row-in .3s ease-out } }
@@ -542,3 +542,5 @@ body:has(#params.expanded:not([hidden])) { overflow:hidden }
 #diff .save-param { color:white; background:var(--action); border-color:transparent }
 #diff .param-default { border:0; background:none; padding:0; min-height:28px; font-size:14px; color:var(--accent); text-decoration:underline dotted }
 #diff td:nth-child(4) { color:var(--muted) }
+#mi-ports th { position:static; padding-top:14px }
+#mi-ports tr.stale { color:var(--muted) }
