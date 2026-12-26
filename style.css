@@ -650,3 +650,4 @@ main,.compact main { max-width:1700px; padding:0 20px 18px }
   #side .quick strong { text-align:left }
   #telemetry .hud-panel { top:10px }
 }
+#outputs input[type=range] { accent-color:var(--bar) }
