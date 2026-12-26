@@ -515,7 +515,7 @@ function probeBoardPort(port) {
 }
 
 async function pollUart() {
-  if (page !== 'uart' || !link?.online || uartBusy || operation || performance.now() < uartNext) return;
+  if (!['uart','inspector'].includes(page) || !link?.online || uartBusy || operation || performance.now() < uartNext) return;
   const connection = link;
   uartBusy = true;
   try {
@@ -529,7 +529,8 @@ async function pollUart() {
     uartError = `@SYS/uarts.txt недоступний. ${error.message} Можна виміряти потік через USB–UART нижче.`;
   } finally {
     uartBusy = false;
-    uartNext = performance.now() + (uartError ? 7000 : 1000);
+    // Read less often on the inspector: these requests show up in its own list.
+    uartNext = performance.now() + (uartError ? 7000 : page === 'inspector' ? 2500 : 1000);
   }
 }
 
@@ -900,6 +901,9 @@ function priorityNames() {
     }
   } else if (page === 'modes') {
     names.push('FLTMODE_CH', 'FLTMODE1','FLTMODE2','FLTMODE3','FLTMODE4','FLTMODE5','FLTMODE6');
+  } else if (page === 'inspector') {
+    for (let n=0;n<=9;n++) names.push('SERIAL'+n+'_PROTOCOL','SERIAL'+n+'_OPTIONS');
+    for (let n=1;n<=6;n++) names.push('MAV'+n+'_OPTIONS');
   } else if (page === 'uart') {
     for (let n=0;n<=9;n++) names.push('SERIAL'+n+'_PROTOCOL','SERIAL'+n+'_BAUD');
   } else if (page === 'params') {

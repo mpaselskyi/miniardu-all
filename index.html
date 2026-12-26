@@ -242,8 +242,9 @@
         <div class="table-box"><table id="mi-who">
           <thead><tr><th>Пристрій</th><th>SYS / COMP</th><th>Адреса</th><th>Повідомлень/с</th><th>кБ/с</th><th>Втрати</th><th>Останнє</th></tr></thead>
           <tbody id="mi-senders"></tbody>
+          <tbody id="mi-ports"></tbody>
         </table></div>
-        <p class="muted">Натисни пристрій, щоб нижче лишилися тільки його повідомлення. Видно борт і тих, чиї пакети дійшли до цього порту напряму або через борт. Сам Mini Ardu говорить як 255 / 25, у списку його немає.</p>
+        <p class="muted">Борт не показує сюди пакети, адресовані йому самому: команди й керування (RC_CHANNELS_OVERRIDE, MANUAL_CONTROL). Відправника з іншого порту видно лише за його HEARTBEAT, а наявність потоку — у рядках «MAVLink-порти борта». Натисни пристрій, щоб нижче лишилися тільки його повідомлення.</p>
         <p class="muted" id="mi-count"></p>
         <div id="mi-columns">
           <div class="mi-box"><table><thead><tr><th>Повідомлення RX</th><th>SYS / COMP</th><th>Гц</th><th>Пакети</th></tr></thead><tbody id="mi-rows"></tbody></table></div>
