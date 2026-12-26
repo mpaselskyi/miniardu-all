@@ -10,25 +10,25 @@
       if (localStorage.getItem('miniardu.theme') === 'dark') document.documentElement.dataset.theme = 'dark';
     } catch { /* Use light mode when storage is blocked. */ }
   </script>
-  <link rel="stylesheet" href="style.css?v=all3">
-  <script defer src="mav-fields.js?v=all3"></script>
-  <script defer src="protocol.js?v=all3"></script>
-  <script defer src="link.js?v=all3"></script>
-  <script defer src="flash.js?v=all3"></script>
-  <script defer src="descriptions.js?v=all3"></script>
-  <script defer src="metadata.js?v=all3"></script>
-  <script defer src="protection.js?v=all3"></script>
-  <script defer src="param-ui.js?v=all3"></script>
-  <script defer src="motors.js?v=all3"></script>
-  <script defer src="app.js?v=all3"></script>
-  <script defer src="channels.js?v=all3"></script>
-  <script defer src="frames.js?v=all3"></script>
-  <script defer src="hud.js?v=all3"></script>
-  <script defer src="quick.js?v=all3"></script>
-  <script defer src="diagnostics.js?v=all3"></script>
-  <script defer src="inspector.js?v=all3"></script>
-  <link rel="stylesheet" href="guide.css?v=all3">
-  <script defer src="compare.js?v=all3"></script>
+  <link rel="stylesheet" href="style.css?v=all4">
+  <script defer src="mav-fields.js?v=all4"></script>
+  <script defer src="protocol.js?v=all4"></script>
+  <script defer src="link.js?v=all4"></script>
+  <script defer src="flash.js?v=all4"></script>
+  <script defer src="descriptions.js?v=all4"></script>
+  <script defer src="metadata.js?v=all4"></script>
+  <script defer src="protection.js?v=all4"></script>
+  <script defer src="param-ui.js?v=all4"></script>
+  <script defer src="motors.js?v=all4"></script>
+  <script defer src="app.js?v=all4"></script>
+  <script defer src="channels.js?v=all4"></script>
+  <script defer src="frames.js?v=all4"></script>
+  <script defer src="hud.js?v=all4"></script>
+  <script defer src="quick.js?v=all4"></script>
+  <script defer src="diagnostics.js?v=all4"></script>
+  <script defer src="inspector.js?v=all4"></script>
+  <link rel="stylesheet" href="guide.css?v=all4">
+  <script defer src="compare.js?v=all4"></script>
 </head>
 <body>
   <main>
@@ -230,10 +230,15 @@
         <div class="controls">
           <h2>MAVLink Inspector</h2>
           <input type="search" id="mi-query" placeholder="Назва або ID…" aria-label="Пошук повідомлень">
-          <select id="mi-source" aria-label="Джерело MAVLink"><option value="">Усі SYS / COMP</option></select>
           <button id="mi-pause" aria-pressed="false">Пауза</button>
           <button id="mi-clear">Очистити</button>
         </div>
+        <h3 class="mi-title">Хто на лінії</h3>
+        <div class="table-box"><table id="mi-who">
+          <thead><tr><th>Пристрій</th><th>SYS / COMP</th><th>Адреса</th><th>Повідомлень/с</th><th>кБ/с</th><th>Втрати</th><th>Останнє</th></tr></thead>
+          <tbody id="mi-senders"></tbody>
+        </table></div>
+        <p class="muted">Натисни пристрій, щоб нижче лишилися тільки його повідомлення. Видно борт і тих, чиї пакети дійшли до цього порту напряму або через борт. Сам Mini Ardu говорить як 255 / 25, у списку його немає.</p>
         <p class="muted" id="mi-count"></p>
         <div id="mi-columns">
           <div class="mi-box"><table><thead><tr><th>Повідомлення RX</th><th>SYS / COMP</th><th>Гц</th><th>Пакети</th></tr></thead><tbody id="mi-rows"></tbody></table></div>

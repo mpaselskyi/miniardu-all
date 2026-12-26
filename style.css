@@ -435,11 +435,11 @@ button:not(.primary,.danger):hover:enabled { color:var(--accent); background:var
 .mi-box h3,#mi-columns #mi-detail { padding:0 12px; margin:9px 0; overflow-wrap:anywhere }
 .mi-box td,.mi-box th { padding:7px 9px; font-size:13px }
 .mi-box th { z-index:1 }
-#mi-rows tr { cursor:pointer }
-#mi-rows button { color:inherit; font:600 13px Consolas,monospace; background:none; border:none; padding:0; min-height:25px }
-#mi-rows tr.stale { color:var(--muted) }
-#mi-rows tr:hover,#diff tr[data-key]:hover { cursor:pointer; background:var(--tint) }
-#mi-rows tr.current,#diff tr.picked td:first-child,.help-active { color:var(--accent); background:var(--soft); box-shadow:inset 3px 0 var(--bar) }
+#mi-rows tr,#mi-senders tr { cursor:pointer }
+#mi-rows button,#mi-senders button { color:inherit; font:600 13px Consolas,monospace; background:none; border:none; padding:0; min-height:25px }
+#mi-rows tr.stale,#mi-senders tr.stale { color:var(--muted) }
+#mi-rows tr:hover,#mi-senders tr:hover,#diff tr[data-key]:hover { cursor:pointer; background:var(--tint) }
+#mi-rows tr.current,#mi-senders tr.current,#diff tr.picked td:first-child,.help-active { color:var(--accent); background:var(--soft); box-shadow:inset 3px 0 var(--bar) }
 #mi-fields td:nth-child(2) { white-space:normal; white-space:pre-wrap; min-width:108px; overflow-wrap:anywhere; color:var(--accent); font:600 13px Consolas,monospace }
 #mi-fields td:last-child { color:var(--muted) }
 #param-workspace.with-help { display:grid; grid-template-columns:minmax(0,1fr) clamp(270px,24vw,355px); gap:10px }
@@ -529,3 +529,9 @@ body:has(#params.expanded:not([hidden])) { overflow:hidden }
   #diag-rows .value { text-align:right }
   #diag-rows .info { grid-column:1/-1 }
 }
+.mi-title { margin:12px 0 8px }
+#mi-who { font-variant-numeric:tabular-nums }
+#mi-senders button { font:inherit; font-weight:600; text-align:left }
+#mi-senders small { display:block; color:var(--muted); white-space:normal; min-width:200px }
+#mi-senders tr.rival small { color:var(--warning) }
+#mi-who.no-address th:nth-child(3),#mi-who.no-address td:nth-child(3) { display:none }

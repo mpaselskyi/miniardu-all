@@ -18,11 +18,15 @@ function checksum(bytes, extra) {
   return crc;
 }
 
+// Ground stations use 255 / 190. A board forwards nothing between two links with the same numbers,
+// so this page needs its own component to see Mission Planner on another port.
+const OWN_COMP = 25;
+
 function frame(id, payload, seq, v2) {
   let length = payload.length;
   while (v2 && length > 1 && payload[length - 1] === 0) length--;
-  const header = v2 ? [253, length, 0, 0, seq, 255, 190, id & 255, id >>> 8, id >>> 16]
-    : [254, length, seq, 255, 190, id];
+  const header = v2 ? [253, length, 0, 0, seq, 255, OWN_COMP, id & 255, id >>> 8, id >>> 16]
+    : [254, length, seq, 255, OWN_COMP, id];
   const bytes = new Uint8Array(header.length + length + 2);
   bytes.set(header);
   bytes.set(payload.subarray(0, length), header.length);
@@ -33,6 +37,7 @@ function frame(id, payload, seq, v2) {
 
 class PacketReader {
   pending = new Uint8Array();
+  onUnknown = null;
 
   push(chunk) {
     const bytes = new Uint8Array(this.pending.length + chunk.length);
@@ -60,6 +65,9 @@ class PacketReader {
         payload.set(bytes.subarray(offset + header, end));
         messages.push({ id, v2, length, seq:bytes[offset+(v2?4:2)], sys: bytes[offset + (v2 ? 5 : 3)], comp: bytes[offset + (v2 ? 6 : 4)],
           payload, data: new DataView(payload.buffer) });
+      } else {
+        // Without a definition the checksum cannot be verified, so report the header only.
+        this.onUnknown?.({id, length, v2, seq:bytes[offset+(v2?4:2)], sys:bytes[offset+(v2?5:3)], comp:bytes[offset+(v2?6:4)]});
       }
       offset = tail;
     }

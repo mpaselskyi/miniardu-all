@@ -1,4 +1,5 @@
 """Local Mini Ardu UI and UDP listener for one or several boards."""
+import json
 import secrets
 import select
 import socket
@@ -24,33 +25,38 @@ class Listener:
         self.sock.settimeout(0.5)
         self.sock.bind(('', port))
         self.peers = {}
+        self.rivals = {}
 
     def accept(self, packet, sender):
-        """Remember who speaks for each SYSID. A live board keeps its address."""
+        """Remember who speaks for each SYS / COMP and return the bytes to keep.
+
+        A live source keeps its address, a second one with the same numbers is only noted."""
         now = time.monotonic()
         # Some bridges split frames between datagrams, so trust a known sender.
         known = any(peer[0] == sender for peer in self.peers.values())
+        kept = b''
         offset = 0
-        while offset + 8 <= len(packet):
+        while offset + 8 <= len(packet) and packet[offset] in (0xFD, 0xFE):
             v2 = packet[offset] == 0xFD
-            if not v2 and packet[offset] != 0xFE:
-                break
-            sys_id = packet[offset + (5 if v2 else 3)]
-            peer = self.peers.get(sys_id)
-            if peer is None or peer[0] == sender or now - peer[1] > 5:
-                self.peers[sys_id] = (sender, now)
-                known = True
+            source = tuple(packet[offset + 5:offset + 7] if v2 else packet[offset + 3:offset + 5])
             signed = v2 and packet[offset + 2] & 1
-            offset += packet[offset + 1] + (12 if v2 else 8) + (13 if signed else 0)
-        return known
+            end = offset + packet[offset + 1] + (12 if v2 else 8) + (13 if signed else 0)
+            peer = self.peers.get(source)
+            if peer is None or peer[0] == sender or now - peer[1] > 5:
+                self.peers[source] = (sender, now)
+                known = True
+                kept += packet[offset:end]
+            else:
+                self.rivals[source] = (sender, now)
+            offset = end
+        return kept + packet[offset:] if known else b''
 
     def receive(self):
         data = b''
         try:
             packet, sender = self.sock.recvfrom(65535)
             while True:
-                if self.accept(packet, sender):
-                    data += packet
+                data += self.accept(packet, sender)
                 if len(data) > 32768 or not select.select([self.sock], [], [], 0)[0]:
                     return data
                 packet, sender = self.sock.recvfrom(65535)
@@ -58,9 +64,19 @@ class Listener:
             return data
 
     def send(self, sys_id, body):
-        peer = self.peers.get(sys_id)
+        peer = self.peers.get((sys_id, 1))
         if peer:
             self.sock.sendto(body, peer[0])
+
+    def sources(self):
+        """[sys, comp, address, other live address with the same numbers]"""
+        now = time.monotonic()
+        result = []
+        for source, (sender, _) in list(self.peers.items()):
+            rival = self.rivals.get(source)
+            other = '%s:%d' % rival[0] if rival and now - rival[1] < 5 and rival[0] != sender else ''
+            result.append([*source, '%s:%d' % sender, other])
+        return result
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -121,6 +137,8 @@ class Handler(SimpleHTTPRequestHandler):
                     active = None
                 elif self.path == '/send':
                     active.send(int(self.headers.get('X-Sys', '0')), body)
+                elif self.path == '/sources':
+                    response = json.dumps(active.sources()).encode()
                 elif self.path == '/read':
                     listener = active
                 else:

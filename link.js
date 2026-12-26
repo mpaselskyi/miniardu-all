@@ -11,6 +11,7 @@ class LinkHub {
     this.reader = port.readable.getReader();
     this.writer = port.writable.getWriter();
     this.onLost = onLost;
+    this.parser.onUnknown = message => window.mavInspector?.unknown(message);
     this.reading = this.read();
   }
 
@@ -116,7 +117,7 @@ class BoardLink {
     return this.request(76, command(this.board, id, params), message =>
       message.id === 77 && message.data.getUint16(0, true) === id &&
       (!message.payload[8] || message.payload[8] === 255) &&
-      (!message.payload[9] || message.payload[9] === 190));
+      (!message.payload[9] || message.payload[9] === OWN_COMP));
   }
 
   async requestParameter(name) {
@@ -200,7 +201,7 @@ class BoardLink {
     const match = message => message.id === 110 && message.payload[8] === op &&
       message.data.getUint16(3, true) === ((sequence + 1) & 65535) &&
       (message.payload[1] === 255 || message.payload[1] === 0) &&
-      (message.payload[2] === 190 || message.payload[2] === 0);
+      (message.payload[2] === OWN_COMP || message.payload[2] === 0);
     let reply;
     try { reply = await this.request(110, payload, match); }
     catch { reply = await this.request(110, payload, match); }
@@ -250,9 +251,13 @@ async function openUdp(portNumber) {
     sys: 0,
     readable: new ReadableStream({
       async pull(controller) {
-        const response = await exchange('read');
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (!closed && bytes.length) controller.enqueue(bytes);
+        // The browser never calls pull again after an empty one, so wait here until data comes.
+        while (!closed) {
+          const response = await exchange('read');
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (closed) return;
+          if (bytes.length) return controller.enqueue(bytes);
+        }
       },
       cancel() { closed = true; },
     }),
@@ -260,6 +265,7 @@ async function openUdp(portNumber) {
       headers['X-Sys'] = String(port.sys);
       return exchange('send', bytes);
     }}),
+    sources: async () => (await exchange('sources')).json(),
     close: () => exchange('close'),
   };
   return port;
