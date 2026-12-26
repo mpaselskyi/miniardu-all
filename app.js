@@ -259,7 +259,6 @@ function render() {
   document.querySelector('.baud').hidden = udp;
   $('com-options').hidden = udp || !comPorts.listed;
   $('com').disabled = Boolean(link) || disabled;
-  $('side').classList.toggle('no-list', comPorts.missing);
   $('connect').textContent = link ? 'Відключити' : 'Підключити';
   $('connect').disabled = disabled || (!udp && !comPorts.usable);
   renderBoards();

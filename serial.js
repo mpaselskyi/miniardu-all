@@ -4,7 +4,7 @@ const comPorts = (() => {
   const onServer = location.hostname === '127.0.0.1';
   const known = new Map();
   const wanted = {};
-  let list = null, asking = false, tried = false;
+  let list = null, asking = false;
 
   async function call(path, body, key) {
     const headers = { 'X-Mini': location.hash.slice(1), ...(key ? { 'X-Session': key } : {}) };
@@ -58,7 +58,6 @@ const comPorts = (() => {
       });
     } catch { list = null; }
     asking = false;
-    tried = true;
     for (const id of ['com', 'probe-com']) fill($(id), id);
   }
 
@@ -116,7 +115,5 @@ const comPorts = (() => {
     setInterval(() => { if (!document.hidden) void refresh(); }, 2000);
   });
   return { choose, candidates, same, refresh, get listed() { return Boolean(list); },
-    // True when the browser's own window is the only way to choose a port.
-    get missing() { return !onServer || tried && !list; },
     get usable() { return Boolean(list) || 'serial' in navigator; } };
 })();

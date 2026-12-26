@@ -4,7 +4,7 @@ window.quickView = (() => {
     'Avoid ADSB','Guided NoGPS','SmartRTL','FlowHold','Follow','ZigZag','SystemID',
     'AutoRotate','Auto RTL','Turtle'];
   const list = $('mode-list');
-  list.add(new Option('Режими ArduCopter',''));
+  list.add(new Option('Вибрати…',''));
   modes.forEach((name,index) => {
     if (name && index !== 27) list.add(new Option(name,index));
   });
