@@ -1,5 +1,62 @@
+// Intel HEX as one piece of memory: {base, bytes}, gaps are 0xFF.
+function readHex(text) {
+  const parts = [];
+  let upper = 0, low = Infinity, high = 0, ended = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (ended || !/^:([0-9a-f]{2}){5,}$/i.test(line.trim())) throw new Error('Пошкоджений файл .hex.');
+    const record = Uint8Array.from(line.trim().slice(1).match(/../g), pair => parseInt(pair, 16));
+    if (record.length !== record[0] + 5 || record.reduce((sum, byte) => sum + byte, 0) & 255) throw new Error('Пошкоджений файл .hex: контрольна сума рядка не збігається.');
+    const data = record.subarray(4, -1), offset = record[1] << 8 | record[2];
+    if (record[3] === 0 && data.length) {
+      const address = upper + offset;
+      parts.push([address, data]);
+      low = Math.min(low, address);
+      high = Math.max(high, address + data.length);
+    }
+    else if (record[3] === 1) ended = true;
+    else if (record[3] === 2) upper = (data[0] << 8 | data[1]) * 16;
+    else if (record[3] === 4) upper = (data[0] << 8 | data[1]) * 65536;
+  }
+  if (!ended || !parts.length) throw new Error('Файл .hex обірваний.');
+  if (low < 0x08000000 || high > 0x08000000 + 16 * 1024 * 1024) throw new Error('Частина цієї прошивки пишеться поза внутрішню flash. Mini Ardu цього не вміє.');
+  const bytes = new Uint8Array(high - low).fill(255);
+  for (const [address, data] of parts) bytes.set(data, address - low);
+  return { base: low, bytes };
+}
+
+// A file with the bootloader and ArduPilot together. Only the ArduPilot part is written, the
+// bootloader on the board stays. The file has no board number of its own, but its bootloader
+// holds the same record {board, revision, flash size} that the board answers with.
+function splitWithBootloader({ base, bytes }, name) {
+  const wrong = 'У файлі не знайдено bootloader ArduPilot разом із прошивкою, тому плату не звірити. Візьми файл .apj або …_with_bl.hex.';
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (base !== 0x08000000) throw new Error(wrong);
+  let start = 0;
+  for (let at = 0x2000; at + 8 < bytes.length && at <= 0x40000; at += 0x800) {
+    const stack = view.getUint32(at, true), entry = view.getUint32(at + 4, true);
+    if (stack >>> 28 <= 3 && stack >= 0x10000000 && !(stack & 3) && entry & 1 && entry > base + at && entry < base + bytes.length) { start = at; break; }
+  }
+  if (!start || bytes.length - start < 65536) throw new Error(wrong);
+  const image = new Uint8Array(Math.ceil((bytes.length - start) / 4) * 4).fill(255);
+  image.set(bytes.subarray(start));
+  const fits = info => {
+    for (let at = 0; at + 12 <= start; at += 4)
+      if (view.getUint32(at, true) === info.board && view.getUint32(at + 8, true) === info.size) return true;
+    return false;
+  };
+  return { board: 0, fits, image, name };
+}
+
+async function loadFirmware(file) {
+  if (file.size > 48 * 1024 * 1024) throw new Error('Завеликий файл.');
+  if (/\.hex$/i.test(file.name)) return splitWithBootloader(readHex(await file.text()), file.name);
+  if (/\.bin$/i.test(file.name)) return splitWithBootloader({ base: 0x08000000, bytes: new Uint8Array(await file.arrayBuffer()) }, file.name);
+  return loadApj(file);
+}
+
 async function loadApj(file) {
-  if (/\.(hex|bin|dfu)$/i.test(file.name)) throw new Error('Тут потрібен файл .apj. Файли .hex, .bin і .dfu пишуть через режим DFU (кнопка BOOT), наприклад у Mission Planner.');
+  if (/\.dfu$/i.test(file.name)) throw new Error('Тут потрібен файл .apj або …_with_bl.hex.');
   if (file.size > 32 * 1024 * 1024) throw new Error('Завеликий файл .apj.');
   const apj = JSON.parse(await file.text());
   if (!['APJFWv1', 'PX4FWv1'].includes(apj.magic) || !Number.isInteger(apj.board_id) ||
@@ -197,7 +254,8 @@ async function programApj(port, firmware, confirm, progress, needPort) {
   try {
     const { revision, board, size } = loader.info;
     if (revision < 3 || revision > 5) throw new Error(`Версія протоколу bootloader ${revision} не підтримується.`);
-    if (board !== firmware.board) throw new Error(`Файл не для цієї плати: ID плати ${board}, ID у файлі ${firmware.board}. Нічого не стерто.`);
+    if (firmware.fits && !firmware.fits(loader.info)) throw new Error(`Файл не для цієї плати: у його bootloader немає ID ${board}. Нічого не стерто. Якщо плата точно та, візьми файл .apj.`);
+    if (!firmware.fits && board !== firmware.board) throw new Error(`Файл не для цієї плати: ID плати ${board}, ID у файлі ${firmware.board}. Нічого не стерто.`);
     if (size < firmware.image.length || size > 16 * 1024 * 1024 || size % 4) throw new Error('Прошивка не вміщується або bootloader повернув некоректний розмір flash.');
     if (!confirm(board, portName(loader.port))) {
       progress(0, 'Запис скасовано. Плата повертається до старої прошивки.');

@@ -4,12 +4,14 @@ const comPorts = (() => {
   const onServer = location.hostname === '127.0.0.1';
   const known = new Map();
   const wanted = {};
-  let list = null, asking = false;
+  let list = null, asking = false, tried = false;
 
   async function call(path, body, key) {
     const headers = { 'X-Mini': location.hash.slice(1), ...(key ? { 'X-Session': key } : {}) };
     const response = await fetch('/' + path, { method: 'POST', headers, body, keepalive: path === 'serial-close' });
     if (response.status === 423) throw new Error('Порт зайнятий або зник. Закрий Mission Planner та інші програми, що його тримають.');
+    // The server was restarted and has a new key: fetch the page with it.
+    if (response.status === 403 && path === 'ports' && !link) location.replace('/start' + location.search);
     if (!response.ok) throw new Error('Зв’язок із COM-портом перервався.');
     return response;
   }
@@ -56,6 +58,7 @@ const comPorts = (() => {
       });
     } catch { list = null; }
     asking = false;
+    tried = true;
     for (const id of ['com', 'probe-com']) fill($(id), id);
   }
 
@@ -113,5 +116,7 @@ const comPorts = (() => {
     setInterval(() => { if (!document.hidden) void refresh(); }, 2000);
   });
   return { choose, candidates, same, refresh, get listed() { return Boolean(list); },
+    // True when the browser's own window is the only way to choose a port.
+    get missing() { return !onServer || tried && !list; },
     get usable() { return Boolean(list) || 'serial' in navigator; } };
 })();

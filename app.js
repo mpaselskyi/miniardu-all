@@ -259,6 +259,7 @@ function render() {
   document.querySelector('.baud').hidden = udp;
   $('com-options').hidden = udp || !comPorts.listed;
   $('com').disabled = Boolean(link) || disabled;
+  $('side').classList.toggle('no-list', comPorts.missing);
   $('connect').textContent = link ? 'Відключити' : 'Підключити';
   $('connect').disabled = disabled || (!udp && !comPorts.usable);
   renderBoards();
@@ -1182,9 +1183,9 @@ $('apj').onchange = async () => {
   render();
   try {
     const file = $('apj').files[0];
-    firmware = file ? await loadApj(file) : null;
-    set('flash-status', firmware ? `${firmware.name} · Board ID ${firmware.board} · ${numeric.format(firmware.image.length / 1000)} кБ`
-      : 'Очікую файл .apj.');
+    firmware = file ? await loadFirmware(file) : null;
+    set('flash-status', firmware ? `${firmware.name} · ${firmware.fits ? 'плату звірю перед записом' : 'Board ID ' + firmware.board} · ${numeric.format(firmware.image.length / 1000)} кБ`
+      : 'Очікую файл прошивки.');
   } catch (error) { set('flash-status', error.message); $('flash-status').dataset.state = 'warn'; }
   render();
 };
