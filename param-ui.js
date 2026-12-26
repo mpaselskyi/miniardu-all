@@ -138,7 +138,7 @@ const paramTable=(()=>{
        el('param-help').hidden && !document.querySelector('dialog[open]')) full(false);
   });
   const resize=new ResizeObserver(sizeTable);
-  for (const node of document.querySelectorAll('main > header,main > nav,.quick,#notice,#loading-params,#params > .panel > :not(#param-workspace),#param-help .controls')) resize.observe(node);
+  for (const node of document.querySelectorAll('#side,#side > header,#side > nav,.quick,#notice,#loading-params,#params > .panel > :not(#param-workspace),#param-help .controls')) resize.observe(node);
   const scheduleSize=()=>requestAnimationFrame(sizeTable);
   new MutationObserver(scheduleSize).observe(panel,{attributes:true,attributeFilter:['hidden']});
   window.addEventListener('resize',scheduleSize);

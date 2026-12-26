@@ -2,7 +2,7 @@
 [data-theme=dark] { --brand:#6ee7d5; --action:#2559bc; --bg:#101824; --panel:#192537; --tint:#223249; --line:#30445f }
 .brand span { background:linear-gradient(140deg,#167d81,#093451); color:var(--aqua); box-shadow:inset 0 0 0 1px #38bdb96b }
 .brand h1 { font-weight:750; letter-spacing:-.05em }
-main > nav { background:#11273e; padding:6px; border:0; gap:3px; box-shadow:0 4px 12px #132a421a }
-main > nav button { color:#cfdeef; padding-inline:12px; font-size:14px }
-main > nav button:hover:enabled:not(.primary,.danger) { color:white; background:#28435e }
-main > nav button[aria-pressed=true],main > nav button[aria-pressed=true]:hover:enabled:not(.primary,.danger) { background:#c7f6ee;color:#0c4545 }
+#side > nav { background:#11273e; padding:6px; border:0; gap:3px; box-shadow:0 4px 12px #132a421a }
+#side > nav button { color:#cfdeef; padding-inline:12px; font-size:14px }
+#side > nav button:hover:enabled:not(.primary,.danger) { color:white; background:#28435e }
+#side > nav button[aria-pressed=true],#side > nav button[aria-pressed=true]:hover:enabled:not(.primary,.danger) { background:#c7f6ee;color:#0c4545 }
