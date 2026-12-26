@@ -142,6 +142,8 @@ window.quickView = (() => {
   for (const action of ['arm','restart','switch-mode']) {
     $(action).onclick = () => run(action, () => execute(action), 'command-result');
   }
+  // The same restart for other pages; its answer appears in #command-result.
+  window.restartBoard = () => run('restart', () => execute('restart'), 'command-result');
   renderQuick();
   return renderQuick;
 })();
