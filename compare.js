@@ -1,7 +1,7 @@
 // Writes every unsaved value of the parameter table, each confirmed by the board.
 window.paramWriter=(()=>{
   const limits={1:[0,255],2:[-128,127],3:[0,65535],4:[-32768,32767],5:[0,4294967295],6:[-2147483648,2147483647]};
-  let writing=false, stopped=false;
+  let writing=false, stopped=false, referenceName='';
   function problem(param,value) {
     if (!param) return 'немає на борту';
     if (!Number.isFinite(value) || Math.fround(value)!==value) return 'втрата точності';
@@ -48,7 +48,22 @@ window.paramWriter=(()=>{
       return reply.data.getFloat32(0,true);
     } catch { return undefined; }
   }
+  // Differences of the compared file that can be written and are not waiting for it yet.
+  function takeable() {
+    if (!reference || !paramsComplete) return 0;
+    const waiting=new Map(paramTable.drafts());
+    let n=0;
+    for (const [name,value] of reference) {
+      const param=configured.get(name);
+      if (param && param.value!==value && !paramProtection.locked(name) && !problem(param,value) && waiting.get(name)!==valueText(value)) n++;
+    }
+    return n;
+  }
   function controls() {
+    const missing=takeable();
+    $('compare-take').hidden=!reference;
+    $('compare-take').textContent='Взяти всі з файлу · '+missing;
+    $('compare-take').disabled=!missing || writing || Boolean(operation);
     const n=paramTable.drafts().length, why=blocked();
     $('write-params').textContent='Записати зміни · '+n;
     $('write-params').disabled=!n || Boolean(why) || writing;
@@ -114,7 +129,7 @@ window.paramWriter=(()=>{
           paramTable.keep(configured=new Map(configured));
           if (defaults && defaultsOf===params) defaultsOf=configured;
           if (doubtful) { uncertainMap=configured; paramsComplete=false; }
-          if (!paramTable.drafts().length) $('only-drafts').checked=false;
+          if (!paramTable.drafts().length) backToDiff();
           drawParams();
           reason+=doubtful?' Зчитай параметри з борта ще раз.':'';
         }
@@ -124,6 +139,11 @@ window.paramWriter=(()=>{
     controls();
     say('Записано й підтверджено '+done+' із '+entries.length+'. '+
       (failed.length?'Не записано: '+names(failed)+'. ':'')+reason);
+  }
+  // Without unsaved values the compared file shows what still differs.
+  function backToDiff() {
+    $('only-drafts').checked=false;
+    if (reference) $('only-diff').checked=true;
   }
   const names=list=>list.slice(0,6).join(', ')+(list.length>6?' і ще '+(list.length-6):'');
   // Values of a file become unsaved values of the table.
@@ -169,24 +189,28 @@ window.paramWriter=(()=>{
       const file=await choose($('file'));
       if (!file) return;
       reference=file.values;
+      referenceName=file.name;
       $('compare-close').textContent='Закрити порівняння · '+file.name;
       $('compare-close').hidden=false;
       $('only-diff').checked=true;
       if (loadingParams) void prioritize(loadingParams);
       drawParams();
+      controls();
     } catch(e) { set('diff-status',e.message); }
   };
+  $('compare-take').onclick=()=>take(reference,referenceName);
   $('compare-close').onclick=()=>{
     reference=null;
     $('compare-close').hidden=true;
     $('only-diff').checked=false;
     drawParams();
+    controls();
   };
   $('write-params').onclick=()=>void write();
   $('stop-params').onclick=()=>{ stopped=true; };
   $('cancel-params').onclick=()=>{
     paramTable.forgetAll();
-    $('only-drafts').checked=false;
+    backToDiff();
     drawParams();
     controls();
   };
