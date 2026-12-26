@@ -423,7 +423,7 @@ const recognised = new Map();
 // Read a port of the board. While the board answers one request it runs nothing else, so its own
 // driver cannot take bytes: each answer is an unbroken piece of the stream. The pieces stay far
 // below the 500 ms at which ArduPilot reports a stuck main loop.
-async function readBoardPort(board, device, {baud = 0, limit, enough, progress}) {
+async function readBoardPort(board, device, {baud = 0, limit, named, enough, progress}) {
   const pieces = [];
   let size = 0, replies = 0, sent = 0;
   const receive = ({id,payload}) => {
@@ -447,12 +447,12 @@ async function readBoardPort(board, device, {baud = 0, limit, enough, progress})
       await board.send(126,request);
       sent++;
       await sleep(300);
-      const bytes = joined(), detected = bytes.length ? detectUart(bytes) : '';
+      const bytes = joined(), detected = named(bytes);
       progress(sent,bytes,detected);
       if (enough(sent,bytes,detected)) break;
     }
     const bytes = joined();
-    return {bytes, replies, detected:bytes.length ? detectUart(bytes) : ''};
+    return {bytes, replies, detected:named(bytes)};
   } finally { board.pending.delete(receive); }
 }
 
@@ -465,6 +465,13 @@ function probeBoardPort(port) {
     const code = configured.get(port+'_BAUD')?.value, protocol = configured.get(port+'_PROTOCOL')?.value;
     const speed = code === undefined ? 0 : baudCodes.get(code) ?? (code < 2000 ? code*1000 : code);
     const expected = protocol === undefined ? '' : ' У параметрах: ' + (protocolNames.get(protocol) ?? protocol) + (speed ? ', ' + speed + ' бод' : '') + '.';
+    // A weak checksum is enough when the board is set up for the same thing.
+    const named = bytes => {
+      const found = bytes.length ? detectUart(bytes) : '';
+      if (protocol === 16 && found.startsWith('Ймовірно телеметрія ESC')) return found.replace('Ймовірно т','Т');
+      if (protocol === 23 && found.startsWith('Ймовірно SBUS')) return 'SBUS';
+      return protocol === 42 && found === 'MSP' ? 'MSP від відеопередавача (DisplayPort)' : found;
+    };
     const flowing = performance.now() - uartSample < 5500 && rates.get(port)?.rx > 0;
     const hex = bytes => set('hex',[...bytes.subarray(0,64)].map(n => n.toString(16).padStart(2,'0')).join(' '));
     const show = (title,fraction,bytes,detected,state='running') => {
@@ -483,7 +490,7 @@ function probeBoardPort(port) {
     // A GPS driver without a fix on the format changes the speed itself every 1.2 s, so listen for a while.
     let result;
     try {
-      result = await readBoardPort(board,device,{limit:40,
+      result = await readBoardPort(board,device,{limit:40,named,
         progress:(n,bytes,detected) => show('Читаю RX',n/40,bytes,detected),
         enough:(n,bytes,detected) => detected && !detected.startsWith('Ймовірно') ? n >= (detected.startsWith('MAVLink') ? 8 : 3) : !bytes.length && n >= 10});
     } catch (error) {
@@ -494,6 +501,7 @@ function probeBoardPort(port) {
     if (detected) return finish(bytes,detected,detected+'.'+expected);
     if (!bytes.length) return finish(bytes,'',flowing
       ? 'дані на порт ідуть, але їх читає окремий потік борта і через MAVLink він їх не віддає. Так буває з приймачем керування.'+expected
+      : protocol === 42 ? 'за 3 с жодного байта. Для DisplayPort це може бути нормально: борт передає картинку, а відеопередавач буває мовчить. Якщо OSD на екрані є, порт працює.'
       : 'за 3 с жодного байта. Перевір живлення пристрою, дріт TX пристрою → RX борта і чи не переплутані TX та RX.'+expected);
     const speeds = [115200,57600,38400,9600,19200,230400,420000,460800,921600].filter(n => n !== speed);
     if (!confirm(port+': байти є, але протокол не впізнано'+(speed ? ' на '+speed+' бод' : '')+'.\nСпробувати інші швидкості? До перезапуску контролера цей порт може працювати неправильно.'))
@@ -501,7 +509,7 @@ function probeBoardPort(port) {
     let match = 0;
     try {
       for (const [index,baud] of speeds.entries()) {
-        const found = await readBoardPort(board,device,{baud,limit:6,
+        const found = await readBoardPort(board,device,{baud,limit:6,named,
           progress:(n,piece,name) => show(baud+' бод · '+(index+1)+' із '+speeds.length,(index+n/6)/speeds.length,piece,name),
           enough:(n,piece,name) => n >= 3 && name && !name.startsWith('Ймовірно')});
         if (found.detected) { bytes = found.bytes; detected = found.detected; match = baud; break; }
