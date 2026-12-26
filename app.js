@@ -146,6 +146,7 @@ for (const button of document.querySelectorAll('nav button')) {
       $(tab.dataset.page).hidden = !selected;
     }
     render();
+    scrollTo(0,0);
   };
 }
 
@@ -258,11 +259,11 @@ function render() {
   document.querySelector('.baud').hidden = udp;
   $('com-options').hidden = udp || !comPorts.listed;
   $('com').disabled = Boolean(link) || disabled;
-  $('connect').textContent = link ? 'Відключити' : 'Підключити ' + $('transport').value;
+  $('connect').textContent = link ? 'Відключити' : 'Підключити';
   $('connect').disabled = disabled || (!udp && !comPorts.usable);
   renderBoards();
   $('refresh-data').disabled = !online || disabled || Boolean(loadingParams);
-  set('refresh-data',loadingParams ? 'Зчитую дані…' : '↻ Оновити дані');
+  set('refresh-data',loadingParams ? 'Зчитую…' : '↻ Оновити');
   $('read-params').disabled = !online || disabled || Boolean(loadingParams);
   $('load-params').disabled = !online || disabled || Boolean(loadingParams);
   $('compare').disabled = $('compare-close').disabled = operation === 'batch';
@@ -1217,10 +1218,13 @@ $('flash-pick').onclick = () => comPorts.choose().catch(() => {});
 drawParams();
 render();
 if (location.hostname === '127.0.0.1' && location.hash && location.search.startsWith('?port=')) {
-  const requested = Number(new URLSearchParams(location.search).get('port'));
-  $('transport').value = 'UDP';
+  const query = new URLSearchParams(location.search), requested = Number(query.get('port'));
   if (Number.isInteger(requested) && requested >= 1024 && requested <= 65535) $('udp-port').value = requested;
-  $('transport').onchange();
+  // USB comes first. Only an address with "udp" in it, such as the simulator's, starts with UDP.
+  if (query.has('udp')) {
+    $('transport').value = 'UDP';
+    $('transport').onchange();
+  }
 }
 setInterval(() => { render(); void pollUart(); }, 850);
 if (!supported && location.hostname !== '127.0.0.1') set('notice', 'Для USB-підключення відкрий цю сторінку в настільному Chrome або Edge з підтримкою Web Serial.');
