@@ -264,8 +264,9 @@ function render() {
   $('refresh-data').disabled = !online || disabled || Boolean(loadingParams);
   set('refresh-data',loadingParams ? 'Зчитую дані…' : '↻ Оновити дані');
   $('read-params').disabled = !online || disabled || Boolean(loadingParams);
-  $('compare').disabled = !online || disabled || !reference || Boolean(loadingParams);
-  $('file').disabled=operation==='batch';
+  $('load-params').disabled = !online || disabled || Boolean(loadingParams);
+  $('compare').disabled = $('compare-close').disabled = operation === 'batch';
+  window.paramWriter?.controls();
   $('save-params').disabled = !paramsComplete || disabled;
   $('read-uart').disabled = !online || disabled || Boolean(loadingParams);
   $('reboot').disabled = udp || armed || disabled || !comPorts.usable;
@@ -803,6 +804,7 @@ function drawParams() {
   if (page === 'params' && paramsComplete && defaultsOf !== configured && link?.online) void loadDefaults();
   updateFavorites();
   const onlyFavorites = $('favorites').getAttribute('aria-pressed') === 'true';
+  const onlyDrafts = $('only-drafts').checked;
   const masks = $('only-masks').checked;
   const hideSpecial = $('hide-special').checked;
   const actual = new Map([...configured].map(([key, item]) => [key, item.value]));
@@ -812,16 +814,19 @@ function drawParams() {
   const comparable = reference && !paramsComplete
     ? new Map([...reference].filter(([key]) => actual.has(key))) : reference;
   const comparison = comparable && actual.size ? compareParams(comparable, actual) : null;
-  const different = new Map(comparison?.diff.map(entry => [entry[0], entry[3]]) || []);
+  // A file may hold only some parameters: those it does not mention are not a difference.
+  const differing = comparison?.diff.filter(entry => entry[1] !== undefined) || [];
+  const different = new Map(differing.map(entry => [entry[0], entry[3]]));
   const shown = names.filter(name => (!hideSpecial || !paramProtection.locked(name)) && (!group || groupOf(name) === group) &&
     (!masks || paramInfo(name)?.bits) && (!$('only-diff').checked || different.has(name)) &&
+    (!onlyDrafts || paramTable.has(name)) &&
     (!query || name.includes(query) || parameterDocs(name).toUpperCase().includes(query) ||
       paramLabel(name,actual.get(name)).toUpperCase().includes(query) ||
       paramLabel(name,reference?.get(name)).toUpperCase().includes(query) ||
       Object.values(paramInfo(name)?.bits || {}).some(label => label.toUpperCase().includes(query))));
   const categories = new Map(shown.map(name => [name,groupOf(name)]));
   shown.sort((a,b) => categories.get(a)-categories.get(b) || paramCollator.compare(a,b));
-  paramTable.update(shown,actual,different,JSON.stringify([query,group,onlyFavorites,masks,hideSpecial,$('only-diff').checked]));
+  paramTable.update(shown,actual,different,JSON.stringify([query,group,onlyFavorites,masks,hideSpecial,$('only-diff').checked,onlyDrafts]));
   if (onlyFavorites && !favorites.size) {
     set('diff-status', 'Натисни «Улюблені» ще раз і познач потрібні параметри зірочкою ☆.');
     return;
@@ -830,9 +835,9 @@ function drawParams() {
     set('diff-status', !names.length ? 'Зчитай параметри або відкрий довідник для перегляду масок.' : 'Нічого не знайдено. Перевір пошук і фільтри.');
     return;
   }
-  set('diff-status', comparison ? `Збігів ${comparison.equal} · відмінностей ${comparison.diff.length} · рядків ${shown.length}`
+  set('diff-status', comparison ? `Збігів ${comparison.equal} · відмінностей ${differing.length} · немає у файлі ${comparison.diff.length - differing.length} · рядків ${shown.length}`
     : actual.size ? `Зчитано ${actual.size} параметрів · показано ${shown.length}`
-    : reference ? `У файлі ${reference.size} параметрів. Зчитай дані з борта.` : 'Зчитай борт або вибери файл параметрів.');
+    : reference ? `У файлі ${reference.size} параметрів. Зчитай дані з борта.` : 'Зчитай параметри з борта.');
 }
 
 // Default values belong to one reading of the board; undefined means unknown.
@@ -842,7 +847,11 @@ async function loadDefaults() {
   defaultsOf = params;
   defaults = null;
   let result = null;
-  try { result = await source.defaults(); } catch { /* An older firmware or a lost link: the column stays empty. */ }
+  // Try again after a lost packet. An older firmware never answers: the column stays empty.
+  for (let attempt = 0; attempt < 3 && !result && link === source && source.online; attempt++) {
+    if (attempt) await sleep(1500);
+    try { result = await source.defaults(); } catch (error) { console.info('Defaults: ' + error.message); }
+  }
   if (defaultsOf !== params || configured !== params) return;
   defaults = result;
   drawParams();
@@ -850,7 +859,7 @@ async function loadDefaults() {
 function defaultValue(name) { return defaultsOf === configured ? defaults?.get(name) : undefined; }
 
 // typed: the text from the table; without it a mask opens its editor.
-async function editParam(name, fromFile = false, typed) {
+async function editParam(name, typed) {
   if (paramProtection.locked(name)) return set('diff-status',name+' · лише читання.');
   if (operation) return;
   if (!link?.online || (link.board.payload[6] & 128)) {
@@ -860,8 +869,7 @@ async function editParam(name, fromFile = false, typed) {
   paramTable.select(name,false);
   $('catalog').open=false;
   const param = configured.get(name);
-  if (fromFile && (!reference?.has(name) || !confirm(name + ' · ' + describedValue(name,param.value) + ' → ' + describedValue(name,reference.get(name)) + '. Записати на борт?'))) return;
-  const text = fromFile ? String(reference.get(name)) : typed?.replace(',','.') ?? await openMask(name,param.value);
+  const text = typed?.replace(',','.') ?? await openMask(name,param.value);
   if (configured.get(name) !== param || !link?.online || (link.board.payload[6] & 128)) return;
   if (text === null) return;
   const value = Math.fround(Number(text.trim()));
@@ -998,30 +1006,12 @@ $('refresh-data').onclick = async () => {
     set('notice','Оновлено ' + configured.size + ' параметрів · ' + new Date().toLocaleTimeString('uk-UA'));
 };
 $('read-params').onclick = $('read-uart').onclick = readParams;
-for (const id of ['group', 'search', 'only-diff', 'only-masks', 'hide-special']) $(id).oninput = drawParams;
+for (const id of ['group', 'search', 'only-diff', 'only-drafts', 'only-masks', 'hide-special']) $(id).oninput = drawParams;
 let searchTimer;
 $('search').addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { if (loadingParams) void prioritize(loadingParams); },300);
 });
-$('file').onchange = async () => {
-  reference = null;
-  try {
-    const selected = $('file').files[0];
-    if (selected) {
-      const contents=await selected.text();
-      if ($('file').files[0]!==selected) return;
-      reference=parseParams(contents);
-    }
-    if (loadingParams) void prioritize(loadingParams);
-    drawParams();
-  } catch (error) {
-    drawParams();
-    set('diff-status', error.message);
-  }
-  render();
-  if (reference && paramsComplete && link?.online && !operation) $('compare').click();
-};
 $('save-params').onclick = () => {
   const contents = [...configured.values()].sort((a, b) => a.name.localeCompare(b.name))
     .map(param => `${param.name},${param.value}\n`).join('');
